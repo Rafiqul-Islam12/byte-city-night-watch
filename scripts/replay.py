@@ -1,6 +1,6 @@
 """Replay a night JSON (tests/fixtures/night0.json format) against the API and diff responses.
 
-  python scripts/replay.py --local tests/fixtures/night0.json
+  python scripts/replay.py --local tests/fixtures/night0.json     (NIGHTWATCH_COMPILER defaults to fixture)
   python scripts/replay.py --url https://host tests/fixtures/night0.json --session-prefix T1-
 """
 from __future__ import annotations
@@ -127,6 +127,8 @@ async def main_async(args) -> int:
     with open(args.night, encoding="utf-8") as f:
         night = json.load(f)
     if args.local:
+        # In-process runs use the exact Night 0 compilations unless another compiler is chosen.
+        os.environ.setdefault("NIGHTWATCH_COMPILER", "fixture")
         from app.main import app
         transport = httpx.ASGITransport(app=app)
         async with httpx.AsyncClient(transport=transport, base_url="http://local", timeout=30) as c:
