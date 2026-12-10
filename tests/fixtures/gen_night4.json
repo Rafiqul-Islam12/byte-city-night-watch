@@ -1,0 +1,505 @@
+{
+ "night": "GEN-4",
+ "waves": [],
+ "deliveries": [
+  {
+   "event": {
+    "session_id": "G-4",
+    "seq": 1,
+    "type": "SESSION_START",
+    "ts": "2026-12-10T23:00:00+06:00",
+    "received_at": "2026-12-10T23:00:00+06:00",
+    "config": {
+     "night_start": "2026-12-10T23:00:00+06:00",
+     "night_end": "2026-12-11T05:00:00+06:00",
+     "hold_capacity_per_hour": 5,
+     "gap_timeout_ms": 1500,
+     "accounts": [
+      {
+       "account_id": "A-1",
+       "customer_id": "C-1",
+       "balance": 80000
+      }
+     ],
+     "rules": {
+      "version": "R0",
+      "default": {
+       "decision": "APPROVE",
+       "reason": "NONE"
+      },
+      "rules": []
+     }
+    }
+   },
+   "status": 200,
+   "body": {
+    "decision": "ACK",
+    "reason_codes": [
+     "NONE"
+    ],
+    "matched_rules": [],
+    "actions": []
+   }
+  },
+  {
+   "event": {
+    "session_id": "G-4",
+    "seq": 2,
+    "type": "LOGIN",
+    "ts": "2026-12-10T23:00:00+06:00",
+    "received_at": "2026-12-10T23:00:00+06:00",
+    "customer": {
+     "segment": "SALARIED",
+     "age_band": "26-35",
+     "account_age_days": 900,
+     "last_active_days": 1,
+     "avg_monthly_out": 40000,
+     "home_geo": "Rajshahi",
+     "id": "C-1"
+    },
+    "device_id": "D-A-1",
+    "geo": "Dhaka",
+    "success": false
+   },
+   "status": 200,
+   "body": {
+    "decision": "ACK",
+    "reason_codes": [
+     "NONE"
+    ],
+    "matched_rules": [],
+    "actions": []
+   }
+  },
+  {
+   "event": {
+    "session_id": "G-4",
+    "seq": 3,
+    "type": "LOGIN",
+    "ts": "2026-12-10T23:03:00+06:00",
+    "received_at": "2026-12-10T23:03:00+06:00",
+    "customer": {
+     "segment": "SALARIED",
+     "age_band": "26-35",
+     "account_age_days": 900,
+     "last_active_days": 1,
+     "avg_monthly_out": 40000,
+     "home_geo": "Rajshahi",
+     "id": "C-1"
+    },
+    "device_id": "D-A-1",
+    "geo": "Dhaka",
+    "success": false
+   },
+   "status": 200,
+   "body": {
+    "decision": "ACK",
+    "reason_codes": [
+     "NONE"
+    ],
+    "matched_rules": [],
+    "actions": []
+   }
+  },
+  {
+   "event": {
+    "session_id": "G-4",
+    "seq": 4,
+    "type": "SIM_SWAP",
+    "ts": "2026-12-10T23:05:00+06:00",
+    "received_at": "2026-12-10T23:05:00+06:00",
+    "customer": {
+     "segment": "SALARIED",
+     "age_band": "26-35",
+     "account_age_days": 900,
+     "last_active_days": 1,
+     "avg_monthly_out": 40000,
+     "home_geo": "Rajshahi",
+     "id": "C-1"
+    }
+   },
+   "status": 200,
+   "body": {
+    "decision": "ACK",
+    "reason_codes": [
+     "NONE"
+    ],
+    "matched_rules": [],
+    "actions": []
+   }
+  },
+  {
+   "event": {
+    "session_id": "G-4",
+    "seq": 5,
+    "type": "TRANSFER",
+    "ts": "2026-12-10T23:10:00+06:00",
+    "received_at": "2026-12-10T23:10:00+06:00",
+    "customer": {
+     "segment": "SALARIED",
+     "age_band": "26-35",
+     "account_age_days": 900,
+     "last_active_days": 1,
+     "avg_monthly_out": 40000,
+     "home_geo": "Rajshahi",
+     "id": "C-1"
+    },
+    "account_id": "A-1",
+    "amount": 1000,
+    "rail": "NPSB",
+    "device_id": "D-A-1",
+    "geo": "Dhaka",
+    "counterparty": {
+     "account_id": "X-1",
+     "bank": "B",
+     "name": "N",
+     "first_seen": "2026-10-01"
+    }
+   },
+   "status": 200,
+   "body": {
+    "decision": "APPROVE",
+    "reason_codes": [
+     "NONE"
+    ],
+    "matched_rules": [],
+    "actions": [],
+    "balance_after": 79000,
+    "facts": {}
+   }
+  },
+  {
+   "event": {
+    "session_id": "G-4",
+    "seq": 6,
+    "type": "RULES_UPDATE",
+    "ts": "2026-12-10T23:11:00+06:00",
+    "received_at": "2026-12-10T23:11:00+06:00",
+    "rules": {
+     "version": "R1",
+     "default": {
+      "decision": "APPROVE",
+      "reason": "NONE"
+     },
+     "rules": [
+      {
+       "id": "R-ATO-03",
+       "priority": 20,
+       "enabled": true,
+       "text": "If the customer failed to log in 2 or more times in the 45 minutes before this event, and their SIM was swapped 60 minutes ago or less, hold it for the analysts as an account takeover and keep checking the rest."
+      },
+      {
+       "id": "R-ATO-02",
+       "priority": 10,
+       "enabled": false,
+       "text": "If the customer's SIM was swapped 60 minutes ago or less, and it's a transfer to a payee they have never paid before, and on top of both of those either the amount is 50000 Taka or more or the account has already sent 1 or more outgoing payments (transfers, MFS cash-outs, card payments or bill payments) in the 10 minutes before this one, then decline it as an account takeover, freeze the account, and don't check any further rules."
+      }
+     ]
+    }
+   },
+   "status": 200,
+   "body": {
+    "decision": "ACK",
+    "reason_codes": [
+     "NONE"
+    ],
+    "matched_rules": [],
+    "actions": []
+   }
+  },
+  {
+   "event": {
+    "session_id": "G-4",
+    "seq": 7,
+    "type": "TRANSFER",
+    "ts": "2026-12-10T23:16:00+06:00",
+    "received_at": "2026-12-10T23:16:00+06:00",
+    "customer": {
+     "segment": "SALARIED",
+     "age_band": "26-35",
+     "account_age_days": 900,
+     "last_active_days": 1,
+     "avg_monthly_out": 40000,
+     "home_geo": "Rajshahi",
+     "id": "C-1"
+    },
+    "account_id": "A-1",
+    "amount": 2000,
+    "rail": "NPSB",
+    "device_id": "D-A-1",
+    "geo": "Dhaka",
+    "counterparty": {
+     "account_id": "X-1",
+     "bank": "B",
+     "name": "N",
+     "first_seen": "2026-10-01"
+    }
+   },
+   "status": 200,
+   "body": {
+    "decision": "HOLD",
+    "reason_codes": [
+     "ACCOUNT_TAKEOVER"
+    ],
+    "matched_rules": [
+     "R-ATO-03"
+    ],
+    "actions": [],
+    "balance_after": 77000,
+    "facts": {
+     "f.failed_logins_45m": 2,
+     "f.mins_since_sim_swap": 11
+    }
+   }
+  },
+  {
+   "event": {
+    "session_id": "G-4",
+    "seq": 8,
+    "type": "RULES_UPDATE",
+    "ts": "2026-12-10T23:17:00+06:00",
+    "received_at": "2026-12-10T23:17:00+06:00",
+    "rules": {
+     "version": "R-BAD",
+     "default": {
+      "decision": "APPROVE",
+      "reason": "NONE"
+     },
+     "rules": [
+      {
+       "id": "R-BAD",
+       "priority": 1,
+       "enabled": true,
+       "text": "This sentence has no outcome words at all."
+      }
+     ]
+    }
+   },
+   "status": 422,
+   "body": {
+    "error": "COMPILATION_FAILED"
+   }
+  },
+  {
+   "event": {
+    "session_id": "G-4",
+    "seq": 8,
+    "type": "RULES_UPDATE",
+    "ts": "2026-12-10T23:17:00+06:00",
+    "received_at": "2026-12-10T23:17:00+06:00",
+    "rules": {
+     "version": "R-BAD",
+     "default": {
+      "decision": "APPROVE",
+      "reason": "NONE"
+     },
+     "rules": [
+      {
+       "id": "R-BAD",
+       "priority": 1,
+       "enabled": true,
+       "text": "This sentence has no outcome words at all."
+      }
+     ]
+    }
+   },
+   "status": 422,
+   "body": {
+    "error": "COMPILATION_FAILED"
+   }
+  },
+  {
+   "event": {
+    "session_id": "G-4",
+    "seq": 9,
+    "type": "TRANSFER",
+    "ts": "2026-12-10T23:22:00+06:00",
+    "received_at": "2026-12-10T23:22:00+06:00",
+    "customer": {
+     "segment": "SALARIED",
+     "age_band": "26-35",
+     "account_age_days": 900,
+     "last_active_days": 1,
+     "avg_monthly_out": 40000,
+     "home_geo": "Rajshahi",
+     "id": "C-1"
+    },
+    "account_id": "A-1",
+    "amount": 3000,
+    "rail": "NPSB",
+    "device_id": "D-A-1",
+    "geo": "Dhaka",
+    "counterparty": {
+     "account_id": "X-2",
+     "bank": "B",
+     "name": "N",
+     "first_seen": "2026-10-01"
+    }
+   },
+   "status": 200,
+   "body": {
+    "decision": "HOLD",
+    "reason_codes": [
+     "ACCOUNT_TAKEOVER"
+    ],
+    "matched_rules": [
+     "R-ATO-03"
+    ],
+    "actions": [],
+    "balance_after": 74000,
+    "facts": {
+     "f.failed_logins_45m": 2,
+     "f.mins_since_sim_swap": 17
+    }
+   }
+  },
+  {
+   "event": {
+    "session_id": "G-4",
+    "seq": 10,
+    "type": "RULES_UPDATE",
+    "ts": "2026-12-10T23:23:00+06:00",
+    "received_at": "2026-12-10T23:23:00+06:00",
+    "rules": {
+     "version": "R2",
+     "default": {
+      "decision": "APPROVE",
+      "reason": "NONE"
+     },
+     "rules": [
+      {
+       "id": "R-BIG",
+       "priority": 20,
+       "enabled": true,
+       "text": "If the amount is 20000 Taka or more, hold it for the analysts as a social engineering scam and keep checking the rest."
+      },
+      {
+       "id": "R-ATO-02",
+       "priority": 10,
+       "enabled": true,
+       "text": "If the customer's SIM was swapped 60 minutes ago or less, and it's a transfer to a payee they have never paid before, and on top of both of those either the amount is 50000 Taka or more or the account has already sent 1 or more outgoing payments (transfers, MFS cash-outs, card payments or bill payments) in the 10 minutes before this one, then decline it as an account takeover, freeze the account, and don't check any further rules."
+      }
+     ]
+    }
+   },
+   "status": 200,
+   "body": {
+    "decision": "ACK",
+    "reason_codes": [
+     "NONE"
+    ],
+    "matched_rules": [],
+    "actions": []
+   }
+  },
+  {
+   "event": {
+    "session_id": "G-4",
+    "seq": 11,
+    "type": "TRANSFER",
+    "ts": "2026-12-10T23:28:00+06:00",
+    "received_at": "2026-12-10T23:28:00+06:00",
+    "customer": {
+     "segment": "SALARIED",
+     "age_band": "26-35",
+     "account_age_days": 900,
+     "last_active_days": 1,
+     "avg_monthly_out": 40000,
+     "home_geo": "Rajshahi",
+     "id": "C-1"
+    },
+    "account_id": "A-1",
+    "amount": 60000,
+    "rail": "NPSB",
+    "device_id": "D-A-1",
+    "geo": "Dhaka",
+    "counterparty": {
+     "account_id": "X-3",
+     "bank": "B",
+     "name": "N",
+     "first_seen": null
+    }
+   },
+   "status": 200,
+   "body": {
+    "decision": "DECLINE",
+    "reason_codes": [
+     "ACCOUNT_TAKEOVER"
+    ],
+    "matched_rules": [
+     "R-ATO-02"
+    ],
+    "actions": [
+     {
+      "type": "FREEZE",
+      "account_id": "A-1"
+     }
+    ],
+    "balance_after": 74000,
+    "facts": {
+     "f.mins_since_sim_swap": 23,
+     "counterparty.is_new": true,
+     "f.out_count_10m": 1
+    }
+   }
+  },
+  {
+   "event": {
+    "session_id": "G-4",
+    "seq": 12,
+    "type": "TRANSFER",
+    "ts": "2026-12-11T00:08:00+06:00",
+    "received_at": "2026-12-11T00:08:00+06:00",
+    "customer": {
+     "segment": "SALARIED",
+     "age_band": "26-35",
+     "account_age_days": 900,
+     "last_active_days": 1,
+     "avg_monthly_out": 40000,
+     "home_geo": "Rajshahi",
+     "id": "C-1"
+    },
+    "account_id": "A-1",
+    "amount": 10,
+    "rail": "NPSB",
+    "device_id": "D-A-1",
+    "geo": "Dhaka",
+    "counterparty": {
+     "account_id": "X-4",
+     "bank": "B",
+     "name": "N",
+     "first_seen": null
+    }
+   },
+   "status": 200,
+   "body": {
+    "decision": "DECLINE",
+    "reason_codes": [
+     "ACCOUNT_FROZEN"
+    ],
+    "matched_rules": [],
+    "actions": [],
+    "balance_after": 74000,
+    "facts": {}
+   }
+  },
+  {
+   "event": {
+    "session_id": "G-4",
+    "seq": 13,
+    "type": "SESSION_END",
+    "ts": "2026-12-11T00:09:00+06:00",
+    "received_at": "2026-12-11T00:09:00+06:00"
+   },
+   "status": 200,
+   "body": {
+    "decision": "ACK",
+    "reason_codes": [
+     "NONE"
+    ],
+    "matched_rules": [],
+    "actions": []
+   }
+  }
+ ]
+}
