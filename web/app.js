@@ -269,4 +269,45 @@ $('pr-go').addEventListener('click', async () => {
   } finally { $('pr-go').disabled = false; }
 });
 
+// ---------------------------------------------------------------- 4. Night explorer
+const KINDS = { processed: ['#DCF5E3', '#0E6B30'], waited: ['#FFF1C2', '#8A6A00'], given_up: ['#FDE0DC', '#A3261A'],
+  duplicate: ['#E8ECEA', '#44524A'], invalid: ['#F3E1F5', '#7A2A86'], rejected: ['#F3E1F5', '#7A2A86'] };
+$('x-legend').innerHTML = Object.entries(KINDS).map(([k, [bg, fg]]) =>
+  `<span class="chip" style="background:${bg};color:${fg}">${k.replace('_', ' ')}</span>`).join('');
+$('x-session').addEventListener('change', refresh);
+const PALETTE = [C.green, C.gold, C.red, C.purple, '#2F7FC1', '#E07B39', C.deep, '#6B8E23'];
+
+RENDER.explorer = async () => {
+  const list = await fillSessions([['x-session', '']]);
+  const sid = $('x-session').value;
+  $('x-empty').classList.toggle('hidden', !!sid);
+  $('x-body').classList.toggle('hidden', !sid);
+  if (!sid) return;
+  const d = await api('/ui-api/session/' + encodeURIComponent(sid));
+  $('x-timeline').innerHTML = d.timeline.length ? d.timeline.map((t) => {
+    const [bg, fg] = KINDS[t.kind] || KINDS.processed;
+    const tip = `${t.type || ''} ${t.decision || t.error || ''} ${t.latency_ms !== null ? t.latency_ms + ' ms' : ''}`.trim();
+    return `<span title="${esc(tip)}" class="chip" style="background:${bg};color:${fg}">#${t.seq ?? '?'} ${esc(t.kind === 'processed' ? (t.decision || '') : t.kind.replace('_', ' '))}</span>`;
+  }).join('') : '<span class="text-gray-500 text-sm">No requests recorded for this session (older than the 2000-event buffer).</span>';
+  const accts = Object.keys(d.balances);
+  const seqs = [...new Set(accts.flatMap((a) => d.balances[a].map((p) => p.seq)))].sort((a, b) => a - b);
+  chart('ch-balance', 'line', { labels: seqs.map((s) => '#' + s), datasets: accts.map((a, i) => {
+    const m = new Map(d.balances[a].map((p) => [p.seq, p.balance]));
+    let last = null;
+    return { label: `${a} (now ${fmt(d.available[a])})`, data: seqs.map((s) => (m.has(s) ? (last = m.get(s)) : last)),
+      borderColor: PALETTE[i % PALETTE.length], backgroundColor: PALETTE[i % PALETTE.length], stepped: true, pointRadius: 2 };
+  }) }, { scales: { y: { ticks: { callback: (v) => '৳' + Number(v).toLocaleString('en-US') } } } });
+  $('x-frozen').innerHTML = d.frozen.length ? d.frozen.map((a) => `<span class="chip c-DECLINE mr-1">❄ ${esc(a)}</span>`).join('')
+    : '<span class="text-gray-500 text-sm">None</span>';
+  $('x-fraud').innerHTML = d.confirmed_fraud.length ? d.confirmed_fraud.map((a) => `<span class="chip c-ERR mr-1">${esc(a)}</span>`).join('')
+    : '<span class="text-gray-500 text-sm">None</span>';
+  $('x-holds').innerHTML = d.holds.length ? `<table class="w-full text-sm"><thead class="text-xs text-gray-500 text-left">
+    <tr><th class="py-1">Seq</th><th>Account</th><th class="text-right">Amount</th><th>INTERNAL payee</th><th>Status</th></tr></thead>
+    ${d.holds.map((h) => `<tr class="border-t"><td class="py-1">${h.seq}</td><td>${esc(h.account_id)}</td>
+      <td class="text-right">${fmt(h.amount)}</td><td>${esc(h.receiver || '—')}</td>
+      <td>${h.open ? '<span class="chip c-HOLD">open</span>' : '<span class="chip c-ACK">resolved</span>'}</td></tr>`).join('')}</table>`
+    : '<span class="text-gray-500 text-sm">No holds in this night.</span>';
+  void list;
+};
+
 refresh();
