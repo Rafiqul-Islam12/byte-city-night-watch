@@ -144,3 +144,26 @@ def test_llm_exact_match_per_provider():
     if not usable:
         pytest.skip(f"no usable provider: {report}")
     assert max(r["exact"] / r["total"] for r in usable) >= 0.8
+
+
+@pytest.mark.parametrize("text,when", [
+    ("If the number of different customers who logged in or made transfers from this device in the 60 minutes before "
+     "this event is 3 or more, hold it as an account takeover and keep checking the rest.",
+     {"fact": "f.dev_people_60m", "op": "gte", "value": 3}),
+    ("Hold it as mule activity and keep checking the rest if the total of this account's transfers to payees it has "
+     "never paid before in the 90 minutes before this one is at least 150000 Taka.",
+     {"fact": "f.out_new_sum_90m", "op": "gte", "value": 150000}),
+    ("If the device after the customer's latest device change is not equal to \"D-9\", hold it as an account "
+     "takeover and keep checking the rest.", {"fact": "f.new_device", "op": "neq", "value": "D-9"}),
+    ("If the event is a card payment and the merchant's category is one of \"JEWELRY\" or \"GIFT_CARDS\", hold it "
+     "for the analysts as card testing and keep checking the rest.",
+     {"all": [{"fact": "event.type", "op": "eq", "value": "CARD_TXN"},
+              {"fact": "event.merchant.category", "op": "in", "value": ["JEWELRY", "GIFT_CARDS"]}]}),
+    ("If the customer's account is 7 days old or less and the customer was last active 0 days before tonight, hold "
+     "it as a dormant reactivation, and keep checking the rest.",
+     {"all": [{"fact": "event.customer.account_age_days", "op": "lte", "value": 7},
+              {"fact": "event.customer.last_active_days", "op": "eq", "value": 0}]}),
+])
+def test_parser_held_out_wordings(text, when):
+    got = parse_rule(text)["when"]
+    assert canonical(got) == canonical(when) and verify(text, got) == []

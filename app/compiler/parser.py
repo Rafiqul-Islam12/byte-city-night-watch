@@ -381,6 +381,8 @@ _LEXICON = [
     (r"average\s+monthly|monthly\s+average", "event.customer.avg_monthly_out"),
     (r"balance|could\s+still\s+spend|can\s+still\s+spend|available\s+to\s+spend|available\s+funds",
      "account.balance"),
+    (r"event\s+type|type\s+of\s+(?:the\s+)?event|\b(?:event|it)\s+is\s+(?:not\s+)?an?\s+(?:" +
+     "|".join(p for p, _ in _PLAIN_TYPES) + r")\b", "event.type"),
     (r"\bhour\b|o'clock|dhaka\s+clock", "txn.hour"),
     (r"account\s+(?:was|is|has\s+been)\s+opened|account\s+age|opened\s+.*days|days\s+old",
      "event.customer.account_age_days"),
@@ -422,8 +424,6 @@ _LEXICON = [
      "event.geo"),
     (r"customer's\s+id|customer\s+id|the\s+customer\s+is\s+quote_", "event.customer.id"),
     (r"account\s+id|own\s+account|the\s+account\s+is\s+quote_", "event.account_id"),
-    (r"event\s+type|type\s+of\s+(?:the\s+)?event|(?:event|it)\s+is\s+an?\s+(?:" +
-     "|".join(p for p, _ in _PLAIN_TYPES) + r")\b", "event.type"),
     (r"\bamount\b|\btaka\b", "event.amount"),
 ]
 _LEXICON = [(re.compile(rx), f) for rx, f in _LEXICON]
@@ -616,6 +616,9 @@ def _op_value(fact: str, t: str, ctx: _Ctx) -> dict:
     m = re.search(r"\b(?:is|equals?|is\s+equal\s+to|is\s+exactly|of)\s+(" + NUM + r")\b", t)
     if m:
         return {"op": "eq", "value": int(m.group(1))}
+    nums = re.findall(r"(?<![\w-])(" + NUM + r")\b", t)
+    if len(nums) == 1:  # "was last active 0 days before tonight"
+        return {"op": "eq", "value": int(nums[0])}
     raise ParseError(f"cannot find an operator in {t!r}")
 
 
