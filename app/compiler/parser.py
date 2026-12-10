@@ -463,6 +463,9 @@ def _lexicon_fact(t: str) -> str | None:
     return None
 
 
+_UNDEFINED_RE = re.compile(r"\b(?:score|rating|risk\s+level|risk|probability|likelihood|trust\s+level|reputation)\b")
+
+
 def _snake(t: str) -> str:
     subj = re.split(r"\b(?:is|are|was|were|has|have|had|equals?|op_\w+|is_missing_tok|contains?)\b", t)[0]
     subj = re.sub(r"\b(?:the|this|that|a|an|its|their|customer's|customer|event's|of|whether|it's)\b", " ", subj)
@@ -563,13 +566,19 @@ def parse_leaf(t: str, ctx: _Ctx) -> dict:
         fact = strong
     if fact == "HOME":
         fact = "event.customer.home_geo" if re.search(r"quote_[a-z]+|op_\w+|is_missing_tok", t) else "txn.geo_is_home"
+    if fact is not None and not fact.startswith("unknown.") and _UNDEFINED_RE.search(t):
+        fact = None  # "risk score", "fraud rating", ...: not in the keyword table
     if fact is None:
         fact = f"unknown.{_snake(t)}"
         ctx.warnings.append(f"no keyword for {t!r}")
     body = _WINDOW_RE.sub(" ", t)
     if fact in kw.INTRINSIC_NUMBERS:
         body = _INTRINSIC_RE.sub(" ", body)
-    return {"fact": fact, **_op_value(fact, body, ctx)}
+    opv = _op_value(fact, body, ctx)
+    if opv["op"] in ("gt", "gte", "lt", "lte") and kw.FACT_TYPES.get(fact, "int") != "int":
+        ctx.warnings.append(f"numeric compare on {fact}: read as an undefined fact")
+        fact = f"unknown.{_snake(t)}"
+    return {"fact": fact, **opv}
 
 
 def _op_value(fact: str, t: str, ctx: _Ctx) -> dict:

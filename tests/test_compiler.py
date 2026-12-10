@@ -32,6 +32,12 @@ def test_parser_compiles_night0_exactly(text):
     assert parse_rule(text) == FIXTURES[text]
 
 
+def test_parser_keeps_undefined_scores_as_unknown():
+    when = parse_rule("If the device's fraud score is 70 or more, hold it as an account takeover and keep "
+                      "checking the rest.")["when"]
+    assert when["fact"].startswith("unknown.") and when["op"] == "gte" and when["value"] == 70
+
+
 def test_parser_exact_match_rate():
     hits, misses = 0, []
     for c in CASES:
