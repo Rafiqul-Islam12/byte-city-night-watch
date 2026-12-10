@@ -336,6 +336,100 @@ def test_no_freeze_without_freeze_flag_or_when_final_not_decline():
     run(t)
 
 
+# ---------------- ANALYST_VERDICT ----------------
+def test_verdict_fraud_releases_once():
+    async def t(n):
+        await n.start(ruleset(rule("R-1", 1, "hold big")))
+        await n.transfer(6000, 1)                              # seq 2 HOLD
+        assert n.available("A-1") == 4000
+        assert await n.verdict(2, "FRAUD", 2) == (200, ACK)
+        assert n.available("A-1") == 10000
+        await n.verdict(2, "FRAUD", 3)                         # already resolved
+        await n.verdict(2, "LEGIT", 4)
+        assert n.available("A-1") == 10000
+    run(t)
+
+
+def test_verdict_legit_captures():
+    async def t(n):
+        await n.start(ruleset(rule("R-1", 1, "hold big")))
+        await n.transfer(6000, 1)
+        await n.verdict(2, "LEGIT", 2)
+        assert n.available("A-1") == 4000                      # stays debited
+        await n.verdict(2, "FRAUD", 3)                         # closed: no release
+        assert n.available("A-1") == 4000
+    run(t)
+
+
+def test_verdict_on_held_internal_transfer():
+    async def t(n):
+        await n.start(ruleset(rule("R-1", 1, "hold big")))
+        await n.transfer(2000, 1, cp="A-2", rail="INTERNAL")   # seq 2 HOLD
+        await n.transfer(3000, 2, cp="A-2", rail="INTERNAL")   # seq 3 HOLD
+        assert n.available("A-2") == 500                       # held: receiver not credited yet
+        await n.verdict(2, "LEGIT", 3)
+        assert (n.available("A-1"), n.available("A-2")) == (5000, 2500)
+        await n.verdict(3, "FRAUD", 4)
+        assert (n.available("A-1"), n.available("A-2")) == (8000, 2500)
+    run(t)
+
+
+def test_verdict_without_open_hold_has_no_money_effect():
+    async def t(n):
+        await n.start(ruleset(rule("R-1", 1, "hold big"), rule("R-2", 2, "decline huge")), cap=1)
+        await n.transfer(100, 1)                               # 2 APPROVE
+        await n.transfer(6000, 2)                              # 3 DECLINE (most severe)
+        await n.transfer(1000, 3)                              # 4 HOLD (uses the only slot)
+        st, body = await n.transfer(1000, 4)                   # 5 capacity exceeded -> APPROVE
+        assert body["reason_codes"] == ["HOLD_CAPACITY_EXCEEDED"]
+        await n.salary(10, 5)                                  # 6 money in
+        await n.send("SIM_SWAP", 6, customer=dict(CUSTOMER))  # 7 not money
+        before = n.available("A-1")
+        for ref in (2, 3, 5, 6, 7, 1, 99, 0, -4):
+            assert await n.verdict(ref, "FRAUD", 7) == (200, ACK)
+        assert n.available("A-1") == before
+        # releasing seq 4 frees money, but not the hour's hold capacity
+        await n.verdict(4, "FRAUD", 8)
+        assert n.available("A-1") == before + 1000
+        assert (await n.transfer(1000, 9))[1]["reason_codes"] == ["HOLD_CAPACITY_EXCEEDED"]
+    run(t)
+
+
+def test_verdict_on_future_seq():
+    async def t(n):
+        await n.start(ruleset(rule("R-1", 1, "hold big")))
+        night = sessions.get("S").night
+        # verdict pointing at its own / a future seq: nothing yet to resolve
+        assert await n.verdict(3, "FRAUD", 1) == (200, ACK)    # seq 2 -> ref 3 (future)
+        await n.transfer(6000, 2)                              # seq 3 HOLD
+        assert n.available("A-1") == 4000 and night.holds[3].open
+        assert not night.confirmed_fraud
+    run(t)
+
+
+def test_fraud_verdict_marks_transfer_payee():
+    async def t(n):
+        await n.start(ruleset(rule("R-1", 1, "fraud payee")))
+        await n.transfer(99999, 1, cp="X-7")                   # 2 DECLINE (funds) — still a processed TRANSFER
+        await n.transfer(100, 2, cp="X-8")                     # 3 APPROVE
+        st, body = await n.transfer(100, 3, cp="X-7")
+        assert body["facts"] == {"counterparty.confirmed_fraud": False}
+        await n.verdict(3, "LEGIT", 4)                         # LEGIT marks nothing
+        await n.verdict(2, "FRAUD", 5)
+        await n.verdict(2, "FRAUD", 6)                         # repeat: no change
+        assert sessions.get("S").night.confirmed_fraud == {"X-7"}
+        st, body = await n.transfer(100, 7, cp="X-7")
+        assert short(body)[:3] == ("DECLINE", ["MULE_ACTIVITY"], ["R-1"])
+        assert body["facts"] == {"counterparty.confirmed_fraud": True}
+        assert (await n.transfer(100, 8, cp="X-8"))[1]["decision"] == "APPROVE"
+        cash = n.env("MFS_CASHOUT", 9, customer=dict(CUSTOMER), account_id="A-1", amount=10,
+                     agent_id="X-9", geo="Dhaka")
+        await n.post(cash)
+        await n.verdict(cash["seq"], "FRAUD", 10)              # not a TRANSFER: no payee
+        assert sessions.get("S").night.confirmed_fraud == {"X-7"}
+    run(t)
+
+
 def test_history_holds_every_processed_event():
     async def t(n):
         await n.start()

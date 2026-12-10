@@ -5,7 +5,7 @@ import json
 
 from app.compiler import CompilationFailed, compile_ruleset, empty_ruleset
 from app.evaluator import MISSING, collect_facts, evaluate
-from app.features import FactContext, Rec, is_engine_fact
+from app.features import FactContext, Rec, get_path, is_engine_fact
 from app.validate import MONEY, MONEY_IN
 
 COMPILATION_FAILED = (422, {"error": "COMPILATION_FAILED"})
@@ -95,9 +95,34 @@ async def process_event(session, ev: dict) -> tuple[int, dict]:
             return 200, ack_body()
         if t in MONEY:
             return 200, process_money(session, night, ev)
+        if t == "ANALYST_VERDICT":
+            apply_verdict(night, ev)
         return 200, ack_body()
     finally:
         night.record(ev)  # every processed event joins history, whatever its answer
+
+
+# ---------- analyst verdicts ----------
+def apply_verdict(night: Night, ev: dict) -> None:
+    """Resolve an open hold (FRAUD releases, LEGIT captures) and mark FRAUD transfer payees.
+
+    Anything else (not a final HOLD, already resolved, never processed, given up, future seq,
+    not money) has no money effect.
+    """
+    ref, verdict = ev["ref_seq"], ev["verdict"]
+    hold = night.holds.get(ref)
+    if hold is not None and hold.open:
+        if verdict == "FRAUD":
+            night.available[hold.account_id] += hold.amount     # release
+        elif hold.receiver is not None:
+            night.available[hold.receiver] += hold.amount       # capture: INTERNAL payee credited now
+        hold.open = False
+    if verdict == "FRAUD":
+        rec = night.by_seq.get(ref)
+        if rec is not None and rec.type == "TRANSFER":
+            payee = get_path(rec.ev, "counterparty.account_id")
+            if payee is not MISSING:
+                night.confirmed_fraud.add(payee)
 
 
 # ---------- money pipeline ----------
