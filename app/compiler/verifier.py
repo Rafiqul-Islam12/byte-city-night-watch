@@ -151,6 +151,25 @@ def _check_text(text: str, cond, errors: list[str]) -> None:
         errors.append("the condition has no leaves but the text does not describe an empty group")
 
 
+def canonical(cond):
+    """Equivalent normal form for comparisons: nested all-in-all / any-in-any flattened, single-child
+    groups unwrapped, is_missing value dropped, every unknown.* fact named "unknown.*" (always missing)."""
+    if not isinstance(cond, dict):
+        return cond
+    for k in ("all", "any"):
+        if k in cond and isinstance(cond[k], list):
+            items = []
+            for sub in (canonical(c) for c in cond[k]):
+                items.extend(sub[k] if isinstance(sub, dict) and set(sub) == {k} else [sub])
+            return items[0] if len(items) == 1 else {k: items}
+    if "not" in cond:
+        return {"not": canonical(cond["not"])}
+    leaf = {"fact": "unknown.*" if kw.is_unknown(cond.get("fact")) else cond.get("fact"), "op": cond.get("op")}
+    if cond.get("op") != "is_missing":
+        leaf["value"] = cond.get("value")
+    return leaf
+
+
 def verify(text: str, cond) -> list[str]:
     errors: list[str] = []
     _structure(cond, 0, errors)
