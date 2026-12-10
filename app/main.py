@@ -5,8 +5,10 @@ from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
 
 from app import engine, session as sessions
+from app.compiler.llm import load_local_env
 from app.validate import ValidationError, check_session, parse_body, validate_static
 
+load_local_env()  # local runs: repo-root .env; production: real env vars (never overridden)
 app = FastAPI(title="Night Watch")
 
 
