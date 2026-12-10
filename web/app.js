@@ -41,13 +41,84 @@ function decisionChip(e) {
 }
 
 // ---------------------------------------------------------------- tabs / refresh loop
-document.querySelectorAll('.tab-btn').forEach((b) => b.addEventListener('click', () => {
-  document.querySelectorAll('.tab-btn').forEach((x) => x.classList.toggle('active', x === b));
+function showTab(name) {
+  if (!$('tab-' + name)) name = 'overview';
+  document.querySelectorAll('.tab-btn').forEach((x) => x.classList.toggle('active', x.dataset.tab === name));
   document.querySelectorAll('.tab').forEach((t) => t.classList.add('hidden'));
-  $('tab-' + b.dataset.tab).classList.remove('hidden');
-  state.tab = b.dataset.tab;
+  $('tab-' + name).classList.remove('hidden');
+  state.tab = name;
   refresh();
+}
+document.querySelectorAll('.tab-btn').forEach((b) => b.addEventListener('click', () => {
+  history.replaceState(null, '', '#' + b.dataset.tab);
+  showTab(b.dataset.tab);
 }));
+window.addEventListener('hashchange', () => showTab(location.hash.slice(1)));
+
+// ---------------------------------------------------------------- header: /health + Dhaka clock
+async function pollHealth() {
+  let ok = false;
+  try { const r = await fetch('/health', { cache: 'no-store' }); ok = r.ok && (await r.json()).status === 'ok'; } catch (e) { ok = false; }
+  $('live-dot').classList.toggle('down', !ok);
+  $('health-text').textContent = ok ? 'Grader-ready · /health OK' : '/health FAILED';
+}
+function tickClock() {
+  $('dhaka-time').textContent = new Date().toLocaleTimeString('en-GB', { timeZone: 'Asia/Dhaka', hour12: false });
+}
+pollHealth(); setInterval(pollHealth, 10000);
+tickClock(); setInterval(tickClock, 1000);
+
+// ---------------------------------------------------------------- toasts for new HOLD / FREEZE declines
+function toast(html, cls) {
+  const el = document.createElement('div');
+  el.className = 'toast ' + (cls || '');
+  el.innerHTML = html;
+  $('toasts').appendChild(el);
+  setTimeout(() => el.remove(), 4000);
+}
+const seen = new Set();
+let primed = false;
+async function watchAlerts() {
+  if (state.paused) return;
+  try {
+    const evs = await api('/ui-api/events?limit=30');
+    const fresh = [];
+    evs.forEach((e) => {
+      const k = `${e.session_id}|${e.seq}|${e.t}`;
+      if (seen.has(k)) return;
+      seen.add(k);
+      fresh.push(e);
+    });
+    if (primed) fresh.reverse().slice(-4).forEach((e) => {
+      const b = e.body || {};
+      const freeze = b.decision === 'DECLINE' && (b.actions || []).some((a) => a.type === 'FREEZE');
+      if (!freeze && b.decision !== 'HOLD') return;
+      const amt = typeof (e.request || {}).amount === 'number' ? ' · ৳ ' + fmt(e.request.amount) : '';
+      toast(`<div class="font-semibold">${freeze ? '❄ DECLINE + FREEZE' : '⏸ HOLD'}${amt}</div>
+        <div class="text-xs text-gray-600">${esc(e.session_id)} · seq ${e.seq} · ${esc((b.reason_codes || []).join(', '))}</div>`, freeze ? '' : 'hold');
+    });
+    primed = true;
+  } catch (e) { /* dashboard only */ }
+}
+watchAlerts(); setInterval(watchAlerts, 2000);
+
+// ---------------------------------------------------------------- KPI count-up
+const kpiPrev = {};
+function countUp(el) {
+  const to = +el.dataset.to, key = el.dataset.k, pre = el.dataset.pre || '';
+  const from = kpiPrev[key] ?? 0;
+  kpiPrev[key] = to;
+  if (from === to) { el.textContent = pre + fmt(to); return; }
+  const t0 = performance.now(), dur = 700;
+  const step = (now) => {
+    const p = Math.min(1, (now - t0) / dur), v = from + (to - from) * (1 - Math.pow(1 - p, 3));
+    el.textContent = pre + fmt(Math.round(v));
+    if (p < 1) requestAnimationFrame(step);
+  };
+  requestAnimationFrame(step);
+}
+const num = (k, v, pre = '') => (typeof v === 'number'
+  ? `<span class="cnt" data-k="${k}" data-to="${v}" data-pre="${pre}">${pre}${fmt(kpiPrev[k] ?? 0)}</span>` : '—');
 $('pause').addEventListener('click', () => {
   state.paused = !state.paused;
   $('pause').textContent = state.paused ? 'Resume' : 'Pause';
@@ -76,15 +147,16 @@ RENDER.overview = async () => {
   const o = await api('/ui-api/overview');
   const d = o.decisions, src = o.compiler_sources;
   $('kpis').innerHTML = [
-    kpi('Events', fmt(o.events), `${fmt(o.requests)} requests (incl. duplicates)`),
-    kpi('Live nights', fmt(o.live_nights), `${fmt(o.sessions)} sessions seen`),
-    kpi('APPROVE', fmt(d.APPROVE)), kpi('HOLD', fmt(d.HOLD)), kpi('DECLINE', fmt(d.DECLINE)), kpi('ACK', fmt(d.ACK)),
-    kpi('Taka protected', '৳ ' + fmt(o.taka_protected), 'held + declined money-out'),
-    kpi('Frozen accounts', fmt(o.frozen_accounts)), kpi('Open holds', fmt(o.open_holds)),
+    kpi('Events', num('ev', o.events), `${fmt(o.requests)} requests (incl. duplicates)`),
+    kpi('Live nights', num('ln', o.live_nights), `${fmt(o.sessions)} sessions seen`),
+    kpi('APPROVE', num('ap', d.APPROVE)), kpi('HOLD', num('ho', d.HOLD)), kpi('DECLINE', num('de', d.DECLINE)), kpi('ACK', num('ak', d.ACK)),
+    kpi('Taka protected', num('tk', o.taka_protected, '৳ '), 'held + declined money-out'),
+    kpi('Frozen accounts', num('fr', o.frozen_accounts)), kpi('Open holds', num('oh', o.open_holds)),
     kpi('Latency p50', o.p50_ms === null ? '—' : o.p50_ms.toFixed(1) + ' ms'),
     kpi('Latency p95', o.p95_ms === null ? '—' : o.p95_ms.toFixed(1) + ' ms'),
     kpi('Compiler', `${src.parser}/${src.llm}/${src.cache}`, `parser / LLM / cache · ${src.failed} failed`),
   ].join('');
+  document.querySelectorAll('#kpis .cnt').forEach(countUp);
   const dl = Object.keys(d);
   chart('ch-decisions', 'doughnut', { labels: dl, datasets: [{ data: dl.map((k) => d[k]),
     backgroundColor: dl.map((k) => DEC_COLORS[k]) }] }, { cutout: '62%' });
@@ -310,4 +382,4 @@ RENDER.explorer = async () => {
   void list;
 };
 
-refresh();
+showTab(location.hash.slice(1) || 'overview');
