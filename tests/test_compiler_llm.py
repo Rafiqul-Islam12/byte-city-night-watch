@@ -164,3 +164,23 @@ def test_least_certain_rules_reach_the_llm_first(mock, monkeypatch, tmp_path):
                     {"id": "H", "priority": 2, "enabled": True, "text": hard}]}
     out = asyncio.run(compile_ruleset(rs, budget=2.0))
     assert "moon" in order[0] and [r["id"] for r in out["rules"]] == ["E", "H"]
+
+
+def test_reasoning_effort_defaults_and_fallback(mock, monkeypatch):
+    monkeypatch.setenv("LLM_PROVIDERS", json.dumps([
+        {"name": "g", "base_url": "https://generativelanguage.googleapis.com/v1beta/openai", "api_key": FAKE_KEY,
+         "model": "gemini-3.6-flash"},
+        {"name": "q", "base_url": "https://api.groq.com/openai/v1", "api_key": FAKE_KEY, "model": "openai/gpt-oss-120b"},
+        {"name": "x", "base_url": "https://api.groq.com/openai/v1", "api_key": FAKE_KEY, "model": "openai/gpt-oss-120b",
+         "reasoning_effort": None}]))
+    assert [p.reasoning_effort for p in llm.providers()] == ["none", "low", None]
+
+    def handler(req):
+        if "reasoning_effort" in json.loads(req.content):
+            return httpx.Response(400, json={"error": "Unrecognized request argument: reasoning_effort"})
+        return answer({"when": GOOD})
+
+    mock(handler)
+    p = llm.providers()[0]
+    res = run([p])
+    assert res.when == GOOD and p.reasoning_effort is None

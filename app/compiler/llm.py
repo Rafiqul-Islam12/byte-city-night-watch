@@ -87,6 +87,19 @@ class Provider:
             self.stats["ok"] += 1
 
 
+def default_reasoning_effort(base_url: str, model: str) -> str | None:
+    """Measured defaults (Dec 2026): thinking pushed these models past 3 s per rule. An explicit
+    "reasoning_effort" in LLM_PROVIDERS (null = send none) always wins."""
+    m = model.lower()
+    if "generativelanguage.googleapis.com" in base_url and "flash" in m:
+        return "none"
+    if "gpt-oss" in m:
+        return "low"
+    if "qwen3" in m:
+        return "none"
+    return None
+
+
 _PROVIDERS: list[Provider] = []
 _PROVIDERS_SRC: str | None = None
 
@@ -111,7 +124,8 @@ def providers() -> list[Provider]:
             continue
         out.append(Provider(name=str(p.get("name") or f"provider{i + 1}"), base_url=p["base_url"].rstrip("/"),
                             model=p["model"], api_key=p["api_key"], json_mode=p.get("json_mode", True) is not False,
-                            reasoning_effort=p.get("reasoning_effort"),
+                            reasoning_effort=(p["reasoning_effort"] if "reasoning_effort" in p
+                                              else default_reasoning_effort(p["base_url"], p["model"])),
                             extra=p.get("extra") if isinstance(p.get("extra"), dict) else {},
                             timeout_s=p.get("timeout_s") if isinstance(p.get("timeout_s"), (int, float)) else None))
     _PROVIDERS, _PROVIDERS_SRC = out, raw
@@ -186,6 +200,10 @@ async def chat(p: Provider, messages: list[dict], timeout: float) -> str:
         if err.kind == "bad_request" and p.json_mode and re.search(r"response_format|json", r.text[:2000], re.I):
             p.json_mode = False  # endpoint/model without JSON mode: ask again in plain mode
             p.record(ms, "json_mode_unsupported")
+            return await chat(p, messages, max(0.2, timeout - ms / 1000))
+        if err.kind == "bad_request" and p.reasoning_effort and re.search(r"reasoning|thinking", r.text[:2000], re.I):
+            p.reasoning_effort = None  # model without that reasoning setting: ask again without it
+            p.record(ms, "reasoning_effort_unsupported")
             return await chat(p, messages, max(0.2, timeout - ms / 1000))
         p.record(ms, err.kind)
         raise err
