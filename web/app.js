@@ -102,4 +102,92 @@ RENDER.overview = async () => {
     { plugins: { legend: { display: false } }, scales: { y: { beginAtZero: true, ticks: { precision: 0 } } } });
 };
 
+// ---------------------------------------------------------------- shared: session pickers
+async function fillSessions(selectIds) {
+  const list = await api('/ui-api/sessions');
+  selectIds.forEach(([id, allLabel]) => {
+    const sel = $(id), cur = sel.value;
+    const opts = (allLabel ? [`<option value="">${allLabel}</option>`] : [])
+      .concat(list.slice().reverse().map((s) => `<option value="${esc(s.session_id)}">${esc(s.session_id)}${s.ended ? ' (ended)' : ''}</option>`));
+    sel.innerHTML = opts.join('');
+    if ([...sel.options].some((o) => o.value === cur)) sel.value = cur;
+  });
+  return list;
+}
+
+// ---------------------------------------------------------------- 2. Live feed + drawer
+const TYPES = ['SESSION_START', 'RULES_UPDATE', 'SESSION_END', 'TRANSFER', 'MFS_CASHOUT', 'CARD_TXN', 'BILL_PAY',
+  'SALARY_CREDIT', 'REMITTANCE_IN', 'LOGIN', 'DEVICE_CHANGE', 'SIM_SWAP', 'PASSWORD_RESET', 'BENEFICIARY_ADD', 'ANALYST_VERDICT'];
+$('f-type').innerHTML += TYPES.map((t) => `<option>${t}</option>`).join('');
+['f-session', 'f-type', 'f-decision'].forEach((id) => $(id).addEventListener('change', refresh));
+
+RENDER.feed = async () => {
+  await fillSessions([['f-session', 'All sessions']]);
+  const q = new URLSearchParams({ limit: 200 });
+  if ($('f-session').value) q.set('session', $('f-session').value);
+  if ($('f-type').value) q.set('type', $('f-type').value);
+  if ($('f-decision').value) q.set('decision', $('f-decision').value);
+  const evs = await api('/ui-api/events?' + q);
+  state.events = evs;
+  $('feed-empty').classList.toggle('hidden', evs.length > 0);
+  $('feed-count').textContent = `${evs.length} shown (newest first)`;
+  $('feed-body').innerHTML = evs.map((e, i) => {
+    const b = e.body || {}, r = e.request || {};
+    return `<tr class="border-t hover:bg-cream cursor-pointer" data-i="${i}">
+      <td class="py-1.5 pr-3 text-xs text-gray-500">${new Date(e.t * 1000).toLocaleTimeString()}</td>
+      <td class="pr-3 text-xs">${esc(e.session_id || '—')}</td><td class="pr-3">${e.seq ?? '—'}${e.duplicate ? ' <span class="chip c-ACK">dup</span>' : ''}</td>
+      <td class="pr-3 text-xs">${esc(e.type || '—')}</td><td class="pr-3">${decisionChip(e)}</td>
+      <td class="pr-3 text-xs">${esc((b.reason_codes || []).join(', '))}</td>
+      <td class="pr-3 text-right">${typeof r.amount === 'number' ? fmt(r.amount) : ''}</td>
+      <td class="pr-3 text-right">${typeof b.balance_after === 'number' ? fmt(b.balance_after) : ''}</td>
+      <td class="text-right text-xs">${e.latency_ms.toFixed(1)}</td></tr>`;
+  }).join('');
+};
+$('feed-body').addEventListener('click', (ev) => {
+  const tr = ev.target.closest('tr[data-i]');
+  if (tr) openDrawer(state.events[+tr.dataset.i]);
+});
+
+const STEPS = ['Money in', 'Frozen', 'Funds', 'Rules', 'Hold capacity', 'Freeze', 'Apply'];
+const MONEY_IN = ['SALARY_CREDIT', 'REMITTANCE_IN'], MONEY_OUT = ['TRANSFER', 'MFS_CASHOUT', 'CARD_TXN', 'BILL_PAY'];
+
+function pipeline(e) {
+  // which steps ran (on) and which step produced the answer (end)
+  const b = e.body || {}, reasons = b.reason_codes || [], on = new Set(), end = new Set();
+  if (e.status !== 200 || !(MONEY_IN.includes(e.type) || MONEY_OUT.includes(e.type))) return { on, end, note:
+    e.status !== 200 ? `Answered before the pipeline: ${e.status} ${e.error || ''}` : 'Not a money event: ACK, no pipeline.' };
+  if (MONEY_IN.includes(e.type)) { on.add(0); on.add(6); end.add(0); return { on, end, note: 'Money in: credited, no rules.' }; }
+  on.add(0); on.add(1);
+  if (reasons[0] === 'ACCOUNT_FROZEN') { end.add(1); return { on, end, note: 'Account frozen: declined at step 2.' }; }
+  on.add(2);
+  if (reasons[0] === 'INSUFFICIENT_FUNDS') { end.add(2); return { on, end, note: 'Insufficient funds: declined at step 3.' }; }
+  [3, 4, 5, 6].forEach((i) => on.add(i));
+  end.add(3);
+  if (reasons[0] === 'HOLD_CAPACITY_EXCEEDED') end.add(4);
+  if ((b.actions || []).some((a) => a.type === 'FREEZE')) end.add(5);
+  return { on, end, note: `Rules decided ${b.decision}${(b.matched_rules || []).length ? ' via ' + b.matched_rules.join(', ') : ' (default)'}.` };
+}
+
+function openDrawer(e) {
+  if (!e) return;
+  $('dr-title').textContent = `${e.session_id || '?'} · seq ${e.seq ?? '?'} · ${e.type || 'invalid'}`;
+  const p = pipeline(e);
+  $('dr-pipe').innerHTML = STEPS.map((s, i) => `<span class="step ${p.end.has(i) ? 'end' : p.on.has(i) ? 'on' : ''} rounded-lg px-2 py-1 text-xs font-medium">${i + 1}. ${s}</span>`
+    + (i < STEPS.length - 1 ? '<span class="text-gray-400 self-center">→</span>' : '')).join('')
+    + `<div class="w-full text-xs text-gray-600 mt-2">${esc(p.note)}</div>`;
+  const facts = (e.body || {}).facts || {};
+  const fk = Object.keys(facts);
+  $('dr-facts').innerHTML = fk.length ? `<table class="w-full text-sm">${fk.map((k) => `<tr class="border-t">
+    <td class="py-1 pr-2 font-mono text-xs">${esc(k)}</td><td class="text-right font-mono text-xs">${esc(JSON.stringify(facts[k]))}</td></tr>`).join('')}</table>`
+    : '<div class="text-gray-500 text-sm">No facts (event did not reach the rule engine, or no rule reads one).</div>';
+  $('dr-resp').textContent = `HTTP ${e.status}\n` + JSON.stringify(e.body, null, 2);
+  $('dr-req').textContent = JSON.stringify(e.request, null, 2);
+  $('drawer').classList.remove('translate-x-full');
+  $('drawer-bg').classList.remove('hidden');
+}
+function closeDrawer() { $('drawer').classList.add('translate-x-full'); $('drawer-bg').classList.add('hidden'); }
+$('dr-close').addEventListener('click', closeDrawer);
+$('drawer-bg').addEventListener('click', closeDrawer);
+document.addEventListener('keydown', (e) => { if (e.key === 'Escape') closeDrawer(); });
+
 refresh();
