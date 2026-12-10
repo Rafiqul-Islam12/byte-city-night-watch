@@ -23,5 +23,5 @@ def test_windows_and_meanings():
     assert kw.window_of("f.out_sum_30m_inc") == 30 and kw.window_of("f.failed_logins_45m") == 45
     assert kw.window_of("unknown.out_count_45m") == 45 and kw.window_of("txn.hour") is None
     assert "also counts" in kw.MEANINGS["f.senders_to_cp_60m"]
-    assert "does not count" in kw.MEANINGS["f.payers_60m"]
+    assert "not counted" in kw.MEANINGS["f.payers_60m"]
     assert all(kw.MEANINGS[k] for k in kw.ALLOWED)

@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import re
 
-from app.features import BUILTINS, FEATURES
+from app.features import BUILTINS, FEATURES, OUT4
 
 ENUMS: dict[str, list[str]] = {
     "event.type": ["LOGIN", "DEVICE_CHANGE", "SIM_SWAP", "PASSWORD_RESET", "BENEFICIARY_ADD", "TRANSFER",
@@ -116,31 +116,34 @@ KEY_WORDS = {"account_id": "the same account (account_id)", "customer.id": "the 
 
 
 def _types_words(types) -> str:
+    if set(types) == set(OUT4):
+        return "outgoing payments (OUT4)"
     names = [TYPE_WORDS[t] for t in _TYPE_ORDER if t in types]
-    words = names[0] if len(names) == 1 else ", ".join(names[:-1]) + " or " + names[-1]
-    return f"{words} ({', '.join(t for t in _TYPE_ORDER if t in types)})"
+    return names[0] if len(names) == 1 else ", ".join(names[:-1]) + " or " + names[-1]
+
+
+_SHORT_KEY = {"account_id": "same account", "customer.id": "same customer", "card_id": "same card",
+              "device_id": "same device", "counterparty.account_id": "same payee account"}
 
 
 def _feature_meaning(name: str) -> str:
+    """Compact meaning; windows are 'in the N minutes before this event, both ends included'."""
     s = FEATURES[name]
     flt = FEATURE_FILTERS.get(name)
-    among = f"the earlier {_types_words(s.types)} of {KEY_WORDS[s.key]}" + (f" {flt[1]}" if flt else "")
-    win = (f", in the {s.window} minutes before this event (both ends included)" if s.window else "")
-    cur = " The current event also counts if it qualifies." if s.cur else ""
+    among = f"earlier {_types_words(s.types)} of the {_SHORT_KEY[s.key]}" + (f" {flt[1]}" if flt else "")
+    win = f", last {s.window} min" if s.window else ""
+    cur = "; current event also counts" if s.cur else ("; current not counted" if s.window else "")
     if s.agg == "count":
-        head = f"Number of {among}{win}.{cur or ' The current event does not count.'} 0 if none."
-    elif s.agg == "sum":
-        head = f"Sum of amount over {among}{win}.{cur or ' The current event does not count.'} 0 if none."
-    elif s.agg == "max":
-        head = f"Largest amount among {among}{win}.{cur or ' The current event does not count.'} Missing if none."
-    elif s.agg == "distinct":
-        head = (f"Number of different {s.field} values among {among}{win}."
-                f"{cur or ' The current event does not count.'} 0 if none.")
-    elif s.agg == "latest":
-        head = f"The {s.field} of the latest of {among}. Missing if none or if it has no {s.field}."
-    else:  # mins_since
-        head = f"Whole minutes, rounded down, since the latest of {among}. Missing if none."
-    return head
+        return f"Number of {among}{win}{cur}. 0 if none."
+    if s.agg == "sum":
+        return f"Sum of amount over {among}{win}{cur}. 0 if none."
+    if s.agg == "max":
+        return f"Largest amount among {among}{win}{cur}. Missing if none."
+    if s.agg == "distinct":
+        return f"Number of different {s.field} among {among}{win}{cur}. 0 if none."
+    if s.agg == "latest":
+        return f"The {s.field} of the latest {among}. Missing if none/absent."
+    return f"Whole minutes (rounded down) since the latest {among}. Missing if none."
 
 
 FEATURE_TYPES = {n: ("str" if FEATURES[n].agg == "latest" else "int") for n in FEATURES}
@@ -183,6 +186,8 @@ def keyword_table_text() -> str:
     lines += [f"- {k} ({v[0]}): {v[1]}" for k, v in EVENT_FIELDS.items()]
     lines.append("Built-in facts:")
     lines += [f"- {k} ({v[0]}): {v[1]}" for k, v in BUILTIN_FACTS.items()]
-    lines.append("Features (only these names and windows exist; any other window does NOT exist):")
+    lines.append("Features (\"last N min\" = in the N minutes before this event, both ends included; \"outgoing "
+                 "payments (OUT4)\" = transfers, MFS cash-outs, card payments or bill payments; only these names and "
+                 "windows exist, any other window does NOT exist):")
     lines += [f"- {k} ({FEATURE_TYPES[k]}): {FEATURE_MEANINGS[k]}" for k in sorted(FEATURES)]
     return "\n".join(lines)

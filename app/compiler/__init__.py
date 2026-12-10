@@ -146,6 +146,19 @@ async def _compile_text(text: str, deadline: float, rec: dict) -> dict | None:
     return None
 
 
+def parser_confident(text) -> bool:
+    """True if the deterministic parser reads the text with no warning and the verifier accepts it."""
+    if not isinstance(text, str):
+        return False
+    try:
+        pr = parse_condition(text)
+    except ParseError:
+        return False
+    except Exception:
+        return False
+    return not pr.warnings and not verify(text, pr.when)
+
+
 async def compile_ruleset(ruleset: dict, budget: float | None = None) -> dict:
     if not isinstance(ruleset, dict) or not isinstance(ruleset.get("rules") or [], list):
         raise CompilationFailed("ruleset structure")
@@ -162,7 +175,11 @@ async def compile_ruleset(ruleset: dict, budget: float | None = None) -> dict:
         return out
 
     deadline = time.monotonic() + (compile_budget() if budget is None else budget)
-    results = await asyncio.gather(*(compile_rule(r, deadline) for r in rules))
+    # LLM quota is scarce (free tiers rate-limit after a few calls): start the rules the parser is least
+    # sure of first, so they get the provider slots (semaphores are FIFO).
+    order = sorted(range(len(rules)), key=lambda i: parser_confident(rules[i].get("text")))
+    tasks = {i: asyncio.ensure_future(compile_rule(rules[i], deadline)) for i in order}
+    results = [await tasks[i] for i in range(len(rules))]
     failed = [rec["id"] for compiled, rec in results if compiled is None]
     out["compile_report"] = [rec for _, rec in results]
     if failed:

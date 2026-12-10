@@ -142,3 +142,25 @@ def test_compile_ruleset_meets_budget_with_slow_provider(mock, monkeypatch, tmp_
     out = asyncio.run(compile_ruleset(rs, budget=1.0))
     assert time.monotonic() - t0 < 1.4
     assert {x["source"] for x in out["compile_report"]} == {"parser"} and len(out["rules"]) == 6
+
+
+def test_least_certain_rules_reach_the_llm_first(mock, monkeypatch, tmp_path):
+    from app.compiler import compile_ruleset
+    monkeypatch.setenv("NIGHTWATCH_COMPILER", "real")
+    monkeypatch.setenv("COMPILE_CACHE_PATH", str(tmp_path / "c.json"))
+    monkeypatch.setenv("LLM_PROVIDERS", json.dumps([{"name": "one", "base_url": "https://one.example/v1",
+                                                     "api_key": FAKE_KEY, "model": "m"}]))
+    order = []
+
+    def handler(req):
+        order.append(json.loads(req.content)["messages"][-1]["content"])
+        return httpx.Response(503)
+
+    mock(handler)
+    easy = "If the amount is 5000 Taka or more, hold it for the analysts as mule activity and keep checking the rest."
+    hard = "If the moon phase is \"full\", hold it with no fraud reason and keep checking the rest."
+    rs = {"version": "T", "default": {"decision": "APPROVE", "reason": "NONE"},
+          "rules": [{"id": "E", "priority": 1, "enabled": True, "text": easy},
+                    {"id": "H", "priority": 2, "enabled": True, "text": hard}]}
+    out = asyncio.run(compile_ruleset(rs, budget=2.0))
+    assert "moon" in order[0] and [r["id"] for r in out["rules"]] == ["E", "H"]
