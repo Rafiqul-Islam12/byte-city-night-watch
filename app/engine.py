@@ -135,6 +135,13 @@ def process_money(session, night: Night, ev: dict) -> dict:
             decision, reasons = "APPROVE", ["HOLD_CAPACITY_EXCEEDED"]
             explanation = (f"APPROVE: HOLD_CAPACITY_EXCEEDED ({night.hold_capacity} holds already used in "
                            f"hour {bucket}:00); rules said {explanation}")
+    # 6. freeze: final DECLINE and any matched DECLINE rule says freeze
+    actions = []
+    if decision == "DECLINE" and any(r["then"]["decision"] == "DECLINE" and r["then"].get("freeze") is True
+                                     for r in matched):
+        night.frozen.add(acct)
+        actions = [{"type": "FREEZE", "account_id": acct}]
+        explanation += f"; account {acct} frozen"
     # 7. money effect
     receiver = _internal_receiver(ev)
     if decision == "APPROVE":
@@ -145,7 +152,7 @@ def process_money(session, night: Night, ev: dict) -> dict:
         night.available[acct] -= amount
         night.holds[ev["seq"]] = Hold(acct, amount, receiver)
     bal = night.available[acct]
-    return money_body(decision, reasons, [r["id"] for r in matched], [], bal, facts, explanation + ".")
+    return money_body(decision, reasons, [r["id"] for r in matched], actions, bal, facts, explanation + ".")
 
 
 # ---------- rule engine (SPEC §6) ----------

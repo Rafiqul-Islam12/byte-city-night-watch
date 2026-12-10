@@ -299,6 +299,43 @@ def test_default_hold_uses_capacity_and_zero_capacity():
     run(t)
 
 
+# ---------------- step 6 + 2: freeze, then frozen declines ----------------
+def test_freeze_then_decline_and_money_in_still_credits():
+    async def t(n):
+        await n.start(ruleset(rule("R-1", 1, "decline huge freeze")))
+        st, body = await n.transfer(5000, 1)
+        assert short(body) == ("DECLINE", ["MULE_ACTIVITY"], ["R-1"],
+                               [{"type": "FREEZE", "account_id": "A-1"}], 10000)
+        assert body["explanation"].endswith("account A-1 frozen.")
+        st, body = await n.bill(1, 2)
+        assert short(body) == ("DECLINE", ["ACCOUNT_FROZEN"], [], [], 10000) and body["facts"] == {}
+        st, body = await n.salary(500, 3)                       # money in still credited
+        assert short(body) == ("APPROVE", ["NONE"], [], [], 10500)
+        st, body = await n.transfer(999999, 4)                  # frozen beats insufficient funds
+        assert short(body)[:2] == ("DECLINE", ["ACCOUNT_FROZEN"])
+        st, body = await n.transfer(10, 5, acct="A-2")          # other accounts unaffected
+        assert short(body)[:2] == ("APPROVE", ["NONE"])
+    run(t)
+
+
+def test_no_freeze_without_freeze_flag_or_when_final_not_decline():
+    async def t(n):
+        await n.start(ruleset(rule("R-1", 1, "decline huge"), rule("R-2", 2, "decline huge freeze")))
+        st, body = await n.transfer(5000, 1)    # any matched DECLINE rule with freeze=true freezes
+        assert body["actions"] == [{"type": "FREEZE", "account_id": "A-1"}]
+        n.sid = "S2"; n.seq = 0
+        await n.start(ruleset(rule("R-1", 1, "decline huge")))
+        st, body = await n.transfer(5000, 1)
+        assert short(body)[:4] == ("DECLINE", ["CARD_TESTING"], ["R-1"], [])
+        assert (await n.transfer(10, 2))[1]["decision"] == "APPROVE"
+        # default DECLINE never freezes
+        n.sid = "S3"; n.seq = 0
+        await n.start(ruleset(default=("DECLINE", "NONE")))
+        assert short((await n.transfer(10, 1))[1])[:4] == ("DECLINE", ["NONE"], [], [])
+        assert (await n.transfer(10, 2))[1]["reason_codes"] == ["NONE"]
+    run(t)
+
+
 def test_history_holds_every_processed_event():
     async def t(n):
         await n.start()
