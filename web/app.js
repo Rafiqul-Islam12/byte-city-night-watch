@@ -190,4 +190,83 @@ $('dr-close').addEventListener('click', closeDrawer);
 $('drawer-bg').addEventListener('click', closeDrawer);
 document.addEventListener('keydown', (e) => { if (e.key === 'Escape') closeDrawer(); });
 
+// ---------------------------------------------------------------- 3. Rules & Playground
+function tree(c) {
+  if (!c || typeof c !== 'object') return '<span class="text-gray-400">—</span>';
+  for (const k of ['all', 'any']) if (Array.isArray(c[k])) {
+    const kids = c[k].length ? c[k].map((x) => `<li class="mt-1">${tree(x)}</li>`).join('')
+      : `<li class="mt-1 text-xs text-gray-500">(empty: ${k === 'all' ? 'always true' : 'never true'})</li>`;
+    return `<span class="chip tree-${k}">${k.toUpperCase()}</span><ul class="ml-4 border-l-2 border-gray-200 pl-2">${kids}</ul>`;
+  }
+  if (c.not) return `<span class="chip tree-not">NOT</span><ul class="ml-4 border-l-2 border-gray-200 pl-2"><li class="mt-1">${tree(c.not)}</li></ul>`;
+  const unknown = String(c.fact).startsWith('unknown.');
+  return `<span class="font-mono text-xs ${unknown ? 'text-red-600' : ''}">${esc(c.fact)}</span>
+    <span class="chip c-ACK">${esc(c.op)}</span>${c.op === 'is_missing' ? '' : ` <span class="font-mono text-xs">${esc(JSON.stringify(c.value))}</span>`}`;
+}
+
+function sourceBadge(src, verified) {
+  const s = String(src || 'none');
+  const cls = s.startsWith('parser') ? 'c-APPROVE' : s === 'cache' ? 'c-ACK' : s === 'none' ? 'c-DECLINE' : 'c-HOLD';
+  return `<span class="chip ${cls}">${esc(s)}${verified === false ? ' · unverified' : ''}</span>`;
+}
+
+function outcome(t, stop) {
+  if (!t) return '';
+  return `<span class="chip c-${t.decision}">${t.decision}</span> <span class="text-xs">${esc(t.reason)}</span>
+    ${t.freeze ? '<span class="chip c-DECLINE">freeze</span>' : ''} <span class="chip c-ACK">${stop ? 'stop' : 'continue'}</span>`;
+}
+
+RENDER.rules = async () => {
+  const list = await fillSessions([['r-session', '']]);
+  const sid = $('r-session').value;
+  if (!sid) { $('rules-list').innerHTML = '<div class="text-gray-500 text-center py-8">No nights yet. Run the practice night →</div>'; return; }
+  const r = await api('/ui-api/rules/' + encodeURIComponent(sid));
+  const head = `<div class="text-xs text-gray-500">version ${esc(r.version)} · default ${outcome({ decision: r.default?.decision, reason: r.default?.reason }, false)}</div>`;
+  $('rules-list').innerHTML = head + (r.rules.length ? r.rules.map((x) => `
+    <div class="border rounded-xl p-3 ${x.enabled ? '' : 'opacity-50'}">
+      <div class="flex flex-wrap items-center gap-2 mb-2"><span class="font-semibold">${esc(x.id)}</span>
+        <span class="text-xs text-gray-500">priority ${esc(x.priority)}</span>${x.enabled ? '' : '<span class="chip c-ACK">disabled</span>'}
+        <span class="ml-auto">${x.enabled ? sourceBadge(x.source, x.verified) : ''}</span></div>
+      <div class="grid md:grid-cols-2 gap-3">
+        <p class="text-sm bg-cream rounded-lg p-2">${esc(x.text)}</p>
+        <div class="text-sm">${x.compiled ? tree(x.compiled.when) + '<div class="mt-2">' + outcome(x.compiled.then, x.compiled.stop) + '</div>'
+          : '<span class="text-gray-500 text-xs">not compiled</span>'}</div>
+      </div></div>`).join('') : '<div class="text-gray-500 py-6 text-center">This ruleset has no rules (default only).</div>');
+  void list;
+};
+$('r-session').addEventListener('change', refresh);
+
+$('pg-go').addEventListener('click', async () => {
+  const text = $('pg-text').value.trim() || $('pg-text').placeholder;
+  $('pg-out').innerHTML = '<span class="text-gray-500">compiling…</span>';
+  try {
+    const r = await api('/ui-api/compile', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ text }) });
+    const rec = r.record || {};
+    $('pg-out').innerHTML = r.compiled
+      ? `<div class="mb-2">${sourceBadge(rec.source, rec.verified)} <span class="text-xs text-gray-500">${rec.latency_ms} ms</span></div>
+         ${tree(r.compiled.when)}<div class="mt-2">${outcome(r.compiled.then, r.compiled.stop)}</div>
+         ${(rec.warnings || []).length ? `<div class="text-xs text-gray-500 mt-2">${esc(rec.warnings.join('; '))}</div>` : ''}`
+      : `<div class="text-red-600">Could not compile (would be 422): ${esc((rec.errors || []).join('; '))}</div>`;
+  } catch (e) {
+    $('pg-out').innerHTML = `<div class="text-red-600">${e.status === 429 ? `Rate limit: try again in ${e.body.retry_after_s} s` : esc(e.message)}</div>`;
+  }
+});
+
+$('pr-go').addEventListener('click', async () => {
+  $('pr-go').disabled = true;
+  $('pr-out').innerHTML = '<span class="text-gray-500">replaying Night 0…</span>';
+  try {
+    const r = await api('/ui-api/practice', { method: 'POST' });
+    $('pr-out').innerHTML = `<div class="font-semibold mb-2" style="color:${r.passed === r.total ? C.green : C.red}">${r.passed}/${r.total} match · ${esc(r.session_id)}</div>
+      <table class="w-full text-xs">${r.rows.map((x) => `<tr class="border-t align-top">
+        <td class="py-1 pr-1">${x.ok ? '<span style="color:#138A3F">✔</span>' : '<span class="text-red-600">✘</span>'}</td>
+        <td class="pr-1">${x.seq}</td><td class="pr-1">${esc(x.type)}</td>
+        <td class="pr-1">exp ${esc(x.expected.body?.decision || x.expected.status)}</td>
+        <td>got ${esc(x.actual.body?.decision || x.actual.body?.error || x.actual.status)}${x.ok ? '' : `<div class="text-red-600">${esc(x.diff.join('; '))}</div>`}</td></tr>`).join('')}</table>`;
+    $('r-session').value = r.session_id;
+  } catch (e) {
+    $('pr-out').innerHTML = `<div class="text-red-600">${esc(e.message)}</div>`;
+  } finally { $('pr-go').disabled = false; }
+});
+
 refresh();
