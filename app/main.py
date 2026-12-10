@@ -1,15 +1,33 @@
 """FastAPI app: GET /health, POST /decide. /decide never returns 500."""
 from __future__ import annotations
 
+import logging
+from contextlib import asynccontextmanager
+
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
 
 from app import engine, session as sessions
+from app.compiler import compile_budget, llm
 from app.compiler.llm import load_local_env
 from app.validate import ValidationError, check_session, parse_body, validate_static
 
 load_local_env()  # local runs: repo-root .env; production: real env vars (never overridden)
-app = FastAPI(title="Night Watch")
+
+
+@asynccontextmanager
+async def lifespan(_app):
+    # One line, provider NAMES only (never keys/URLs); no network at startup.
+    try:
+        names = [p.name for p in llm.providers()]
+    except Exception:
+        names = []
+    logging.getLogger("uvicorn.error").info("nightwatch ready: llm_providers=%s compile_budget_s=%s",
+                                            ",".join(names) or "none", compile_budget())
+    yield
+
+
+app = FastAPI(title="Night Watch", lifespan=lifespan)
 
 
 @app.exception_handler(Exception)
