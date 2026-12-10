@@ -181,3 +181,117 @@ def compute_feature(spec: Feature, cur: Rec, history: list[Rec]):
     if spec.agg == "max":
         return max(nums) if nums else spec.empty
     return MISSING
+
+
+# ---------- built-in facts (SPEC §7.2) ----------
+class FactContext:
+    """Everything a fact can read for the current event. get(name) caches per event."""
+
+    def __init__(self, cur: Rec, history: list[Rec], balance_before: int | None = None,
+                 confirmed_fraud: set | frozenset = frozenset()):
+        self.cur = cur
+        self.ev = cur.ev
+        self.history = history
+        self.balance_before = balance_before
+        self.confirmed_fraud = confirmed_fraud
+        self._cache: dict[str, object] = {}
+
+    def get(self, name: str):
+        if name not in self._cache:
+            self._cache[name] = resolve(name, self)
+        return self._cache[name]
+
+
+def _balance(c: FactContext):
+    return MISSING if c.balance_before is None else c.balance_before
+
+
+def _hour(c: FactContext):
+    return c.cur.hour
+
+
+def _geo_is_home(c: FactContext):
+    geo, home = get_path(c.ev, "geo"), get_path(c.ev, "customer.home_geo")
+    if geo is MISSING or home is MISSING:
+        return MISSING
+    return strict_eq(geo, home)
+
+
+def _pct_of_monthly(c: FactContext):
+    amount, avg = get_path(c.ev, "amount"), get_path(c.ev, "customer.avg_monthly_out")
+    if type(amount) is not int or type(avg) is not int:
+        return MISSING
+    return amount * 100 // max(1, avg)
+
+
+def _counterparty(c: FactContext):
+    cp = c.ev.get("counterparty")
+    return cp if isinstance(cp, dict) else None
+
+
+def _cp_is_new(c: FactContext):
+    cp = _counterparty(c)
+    if cp is None or "first_seen" not in cp:
+        return MISSING
+    return cp["first_seen"] is None
+
+
+def _cp_first_seen_days(c: FactContext):
+    cp = _counterparty(c)
+    fs = cp.get("first_seen") if cp else None
+    if not isinstance(fs, str):
+        return MISSING
+    try:
+        return (c.cur.date - date.fromisoformat(fs)).days
+    except ValueError:
+        return MISSING
+
+
+def _cp_confirmed_fraud(c: FactContext):
+    acct = get_path(c.ev, "counterparty.account_id")
+    if acct is MISSING:
+        return MISSING
+    return acct in c.confirmed_fraud
+
+
+def _cp_mins_since_beneficiary_add(c: FactContext):
+    cust = get_path(c.ev, "customer.id")
+    acct = get_path(c.ev, "counterparty.account_id")
+    if cust is MISSING or acct is MISSING:
+        return MISSING
+    for r in reversed(c.history):
+        if r.type == "BENEFICIARY_ADD" and strict_eq(get_path(r.ev, "customer.id"), cust) \
+                and strict_eq(get_path(r.ev, "beneficiary.account_id"), acct):
+            return floor_minutes(r.t, c.cur.t)
+    return MISSING
+
+
+#  name                                      applies to                    value
+BUILTINS: dict[str, tuple[frozenset, Callable]] = {
+    "account.balance":                       (OUT4,                        _balance),
+    "txn.hour":                              (OUT4,                        _hour),
+    "txn.geo_is_home":                       (_t("TRANSFER", "MFS_CASHOUT"), _geo_is_home),
+    "txn.amount_pct_of_monthly_avg":         (OUT4,                        _pct_of_monthly),
+    "counterparty.is_new":                   (TR,                          _cp_is_new),
+    "counterparty.first_seen_days":          (TR,                          _cp_first_seen_days),
+    "counterparty.confirmed_fraud":          (TR,                          _cp_confirmed_fraud),
+    "counterparty.mins_since_beneficiary_add": (TR,                        _cp_mins_since_beneficiary_add),
+}
+
+
+def is_engine_fact(name: str) -> bool:
+    """True for names reported in `facts` (everything but event.* leaves)."""
+    return not name.startswith("event.")
+
+
+def resolve(name: str, c: FactContext):
+    """Value of any fact name for the current event, or MISSING. Unknown names are MISSING."""
+    if name.startswith("event."):
+        return get_path(c.ev, name[len("event."):])
+    if name in BUILTINS:
+        types, fn = BUILTINS[name]
+        return fn(c) if c.cur.type in types else MISSING
+    spec = FEATURES.get(name)
+    if spec is not None:
+        return compute_feature(spec, c.cur, c.history)
+    return MISSING

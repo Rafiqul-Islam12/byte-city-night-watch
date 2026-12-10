@@ -4,7 +4,7 @@ from datetime import datetime, timedelta, timezone
 import pytest
 
 from app.evaluator import MISSING
-from app.features import FEATURES, OUT4, Rec, compute_feature, get_path
+from app.features import FEATURES, OUT4, FactContext, Rec, compute_feature, get_path, is_engine_fact
 
 DHAKA = timezone(timedelta(hours=6))
 T0 = datetime(2026, 12, 10, 22, 0, 0, tzinfo=DHAKA)
@@ -239,6 +239,81 @@ def test_amount_filter_boundaries():
     assert feat("f.dev_big_60m", hist, mk("LOGIN", T)) == 1
     hist = [mk("CARD_TXN", T - 10, amount=100), mk("CARD_TXN", T - 9, amount=101)]
     assert feat("f.small_card_10m", hist, mk("CARD_TXN", T)) == 1
+
+
+# ---------------- built-in facts and resolver ----------------
+def facts_for(current, history=(), **ctx):
+    return FactContext(Rec(current), [Rec(e) for e in history], **ctx)
+
+
+def test_builtins_on_transfer():
+    cur = mk("TRANSFER", T, amount=1500, geo="Dhaka", counterparty__first_seen="2026-12-01")
+    cur["customer"]["avg_monthly_out"] = 1000
+    c = facts_for(cur, balance_before=777, confirmed_fraud={"X-1"})
+    assert c.get("account.balance") == 777
+    assert c.get("txn.hour") == 1                      # 01:00 Dhaka
+    assert c.get("txn.geo_is_home") is True
+    assert c.get("txn.amount_pct_of_monthly_avg") == 150
+    assert c.get("counterparty.is_new") is False
+    assert c.get("counterparty.first_seen_days") == 10  # 2026-12-01 -> 2026-12-11
+    assert c.get("counterparty.confirmed_fraud") is True
+    assert c.get("counterparty.mins_since_beneficiary_add") is MISSING
+
+
+def test_builtin_edge_values():
+    cur = mk("TRANSFER", T, amount=7, geo="dhaka")
+    cur["customer"]["avg_monthly_out"] = 0
+    c = facts_for(cur)
+    assert c.get("txn.geo_is_home") is False            # exact compare
+    assert c.get("txn.amount_pct_of_monthly_avg") == 700  # max(1, 0)
+    assert c.get("counterparty.is_new") is True
+    assert c.get("counterparty.first_seen_days") is MISSING
+    assert c.get("counterparty.confirmed_fraud") is False
+    assert c.get("account.balance") is MISSING           # engine gave no balance
+    cur["customer"]["avg_monthly_out"] = 3
+    assert facts_for(cur).get("txn.amount_pct_of_monthly_avg") == 233
+
+
+def test_builtins_apply_only_to_listed_types():
+    card = facts_for(mk("CARD_TXN", T), balance_before=5)
+    assert card.get("account.balance") == 5 and card.get("txn.hour") == 1
+    for name in ("txn.geo_is_home", "counterparty.is_new", "counterparty.first_seen_days",
+                 "counterparty.confirmed_fraud", "counterparty.mins_since_beneficiary_add"):
+        assert card.get(name) is MISSING, name
+    assert facts_for(mk("MFS_CASHOUT", T)).get("txn.geo_is_home") is True
+    assert facts_for(mk("LOGIN", T), balance_before=5).get("account.balance") is MISSING
+
+
+def test_txn_hour_midnight_dhaka():
+    ev = mk("BILL_PAY", 2 * 3600 + 59)  # 2026-12-11T00:00:59+06:00
+    assert facts_for(ev).get("txn.hour") == 0
+
+
+def test_mins_since_beneficiary_add():
+    hist = [mk("BENEFICIARY_ADD", T - 3600), mk("BENEFICIARY_ADD", T - 179),
+            mk("BENEFICIARY_ADD", T - 60, beneficiary__account_id="X-2"),
+            mk("BENEFICIARY_ADD", T - 30, customer__id="C-2")]
+    assert facts_for(mk("TRANSFER", T), hist).get("counterparty.mins_since_beneficiary_add") == 2
+
+
+def test_resolver_event_unknown_and_features():
+    cur = mk("TRANSFER", T, memo="")
+    c = facts_for(cur, [mk("SIM_SWAP", T - 600)])
+    assert c.get("event.amount") == 100
+    assert c.get("event.merchant.country") is MISSING
+    assert c.get("event.memo") == ""
+    assert c.get("event.counterparty.first_seen") is MISSING
+    assert c.get("unknown.risk_score") is MISSING
+    assert c.get("f.out_count_45m") is MISSING
+    assert c.get("f.mins_since_sim_swap") == 10
+    assert is_engine_fact("f.x") and is_engine_fact("txn.hour") and not is_engine_fact("event.amount")
+
+
+def test_history_records_are_private_copies():
+    ev = mk("TRANSFER", T)
+    rec = Rec(ev)
+    ev["amount"] = 999
+    assert rec.ev["amount"] == 100 and rec.t == int((T0 + timedelta(seconds=T)).timestamp())
 
 
 def test_get_path():
