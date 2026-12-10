@@ -189,7 +189,9 @@ async def compile_ruleset(ruleset: dict, budget: float | None = None) -> dict:
     order = sorted(range(len(rules)), key=lambda i: parser_confident(rules[i].get("text")))
     tasks = {i: asyncio.ensure_future(compile_rule(rules[i], deadline)) for i in order}
     # Hard bound: whatever a provider does, compilation ends shortly after the deadline.
-    done, late = await asyncio.wait(list(tasks.values()), timeout=max(0.0, deadline - time.monotonic()) + 0.2)
+    done, late = set(), set()
+    if tasks:
+        done, late = await asyncio.wait(list(tasks.values()), timeout=max(0.0, deadline - time.monotonic()) + 0.2)
     for t in late:
         t.cancel()
     results = []
