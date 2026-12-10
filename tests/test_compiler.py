@@ -2,6 +2,7 @@
 
 Offline: deterministic parser + verifier on all cases (target >= 90% exact, canonical form).
 """
+import asyncio
 import json
 import os
 
@@ -36,6 +37,74 @@ def test_parser_keeps_undefined_scores_as_unknown():
     when = parse_rule("If the device's fraud score is 70 or more, hold it as an account takeover and keep "
                       "checking the rest.")["when"]
     assert when["fact"].startswith("unknown.") and when["op"] == "gte" and when["value"] == 70
+
+
+@pytest.fixture
+def real_offline(monkeypatch, tmp_path):
+    """Real compiler (not the fixture), no LLM providers, temporary cache file."""
+    monkeypatch.setenv("NIGHTWATCH_COMPILER", "real")
+    monkeypatch.setenv("LLM_PROVIDERS", "[]")
+    monkeypatch.setenv("COMPILE_CACHE_PATH", str(tmp_path / "cache.json"))
+
+
+def _ruleset(*texts, enabled=True):
+    return {"version": "T", "default": {"decision": "APPROVE", "reason": "NONE"},
+            "rules": [{"id": f"R-{i}", "priority": i, "enabled": enabled, "text": t} for i, t in enumerate(texts)]}
+
+
+def test_real_compiler_uses_cache_then_parser(real_offline):
+    from app.compiler import compile_ruleset
+    case = next(c for c in CASES if c["id"] == "hour-in-elderly")
+    out = asyncio.run(compile_ruleset(_ruleset(NIGHT0_R2_ATO03, case["text"])))
+    assert [x["source"] for x in out["compile_report"]] == ["cache", "parser"]
+    assert all(x["verified"] for x in out["compile_report"])
+    assert {k: out["rules"][0][k] for k in ("when", "then", "stop")} == FIXTURES[NIGHT0_R2_ATO03]
+    assert same_rule(out["rules"][1], case["expected"]) and out["rules"][1]["priority"] == 1
+
+
+def test_real_compiler_fails_only_when_no_path_compiles(real_offline):
+    from app.compiler import CompilationFailed, compile_ruleset
+    with pytest.raises(CompilationFailed):
+        asyncio.run(compile_ruleset(_ruleset("Something with no outcome words at all.")))
+    out = asyncio.run(compile_ruleset(_ruleset("Something with no outcome words at all.", enabled=False)))
+    assert out["rules"] == []
+    # unverified but usable parse (unknown subject) is still compiled, not a 422
+    out = asyncio.run(compile_ruleset(_ruleset(
+        "If the moon phase is \"full\", hold it with no fraud reason and keep checking the rest.")))
+    assert out["rules"][0]["when"]["fact"].startswith("unknown.")
+
+
+def test_session_start_and_rules_update_422_semantics(real_offline):
+    import httpx
+    from app import session as sessions
+    from app.main import app
+    from tests.test_core import post, start, transfer
+
+    async def go(c):
+        ev = start("S-C1")
+        ev["config"]["rules"] = _ruleset("No outcome words here at all.")
+        assert await post(c, ev) == (422, {"error": "COMPILATION_FAILED"})
+        assert await post(c, ev) == (422, {"error": "COMPILATION_FAILED"})  # duplicate: same 422
+        st, body = await post(c, transfer("S-C1", 2, amount=6000))
+        assert st == 200 and body["decision"] == "APPROVE" and body["matched_rules"] == []
+        upd = {"session_id": "S-C1", "seq": 3, "type": "RULES_UPDATE", "ts": "2026-12-10T23:03:00+06:00",
+               "received_at": "2026-12-10T23:03:00+06:00",
+               "rules": _ruleset("If the amount is 5000 Taka or more, hold it for the analysts as mule activity "
+                                 "and keep checking the rest.")}
+        st, body = await post(c, upd)
+        assert st == 200 and body["decision"] == "ACK"
+        st, body = await post(c, transfer("S-C1", 4, amount=5500))
+        assert body["decision"] == "HOLD" and body["reason_codes"] == ["MULE_ACTIVITY"]
+        bad = dict(upd, seq=5, rules=_ruleset("Nothing to compile."))
+        assert await post(c, bad) == (422, {"error": "COMPILATION_FAILED"})
+        st, body = await post(c, transfer("S-C1", 6, amount=5500))
+        assert body["decision"] == "HOLD"  # previous ruleset stays
+
+    async def wrapper():
+        sessions.reset()
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://t") as c:
+            await go(c)
+    asyncio.run(wrapper())
 
 
 def test_parser_exact_match_rate():

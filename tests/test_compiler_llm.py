@@ -121,3 +121,24 @@ def test_providers_from_env(monkeypatch):
     assert [p.name for p in ps] == ["x"] and ps[0].base_url == "https://x/v1" and ps[0].reasoning_effort == "low"
     monkeypatch.setenv("LLM_PROVIDERS", "not json")
     assert llm.providers() == []
+
+
+def test_compile_ruleset_meets_budget_with_slow_provider(mock, monkeypatch, tmp_path):
+    from app.compiler import compile_ruleset
+    monkeypatch.setenv("NIGHTWATCH_COMPILER", "real")
+    monkeypatch.setenv("COMPILE_CACHE_PATH", str(tmp_path / "c.json"))
+    monkeypatch.setenv("LLM_PROVIDERS", json.dumps([{"name": "slow", "base_url": "https://slow.example/v1",
+                                                     "api_key": FAKE_KEY, "model": "m"}]))
+
+    async def slow(req):
+        await asyncio.sleep(5)
+        return answer({"when": GOOD})
+
+    mock(slow)
+    text = "If the amount is 5000 Taka or more, hold it for the analysts as mule activity and keep checking the rest."
+    rs = {"version": "T", "default": {"decision": "APPROVE", "reason": "NONE"},
+          "rules": [{"id": f"R-{i}", "priority": i, "enabled": True, "text": text} for i in range(6)]}
+    t0 = time.monotonic()
+    out = asyncio.run(compile_ruleset(rs, budget=1.0))
+    assert time.monotonic() - t0 < 1.4
+    assert {x["source"] for x in out["compile_report"]} == {"parser"} and len(out["rules"]) == 6
