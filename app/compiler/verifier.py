@@ -170,9 +170,15 @@ def canonical(cond):
     return leaf
 
 
-def verify(text: str, cond) -> list[str]:
+def structure_errors(cond) -> list[str]:
+    """Only the schema checks (facts, ops, value types, nesting): a usable but possibly wrong condition."""
     errors: list[str] = []
     _structure(cond, 0, errors)
+    return errors
+
+
+def verify(text: str, cond) -> list[str]:
+    errors = structure_errors(cond)
     if errors:
         return errors
     _check_text(text if isinstance(text, str) else "", cond, errors)
