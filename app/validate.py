@@ -88,9 +88,9 @@ CUSTOMER = [
     ("id", is_str),
     ("segment", enum(SEGMENTS)),
     ("age_band", enum(AGE_BANDS)),
-    ("account_age_days", int_min(0)),
-    ("last_active_days", int_min(0)),
-    ("avg_monthly_out", int_min(0)),
+    ("account_age_days", is_int),
+    ("last_active_days", is_int),
+    ("avg_monthly_out", is_int),
     ("home_geo", is_str),
 ]
 COUNTERPARTY = [
@@ -101,12 +101,12 @@ COUNTERPARTY = [
 ]
 MERCHANT = [("id", is_str), ("category", is_str), ("country", is_str)]
 BENEFICIARY = [("account_id", is_str), ("bank", is_str), ("name", is_str)]
-ACCOUNT = [("account_id", is_str), ("customer_id", is_str), ("balance", int_min(0))]
+ACCOUNT = [("account_id", is_str), ("customer_id", is_str), ("balance", is_int)]
 CONFIG = [
     ("night_start", is_ts),
     ("night_end", is_ts),
-    ("hold_capacity_per_hour", int_min(0)),
-    ("gap_timeout_ms", int_min(0)),
+    ("hold_capacity_per_hour", is_int),
+    ("gap_timeout_ms", is_int),
     ("accounts", ("list", ACCOUNT)),
     ("rules", is_obj),  # ruleset contents never validated
 ]

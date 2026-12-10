@@ -117,6 +117,30 @@ def test_invalid_field():
     run(t)
 
 
+def test_negative_ints_are_not_invalid():
+    """SPEC only restricts amount (> 0) and seq (>= 1); other ints just need the int type."""
+    async def t(c):
+        ev = start("S")
+        ev["config"]["hold_capacity_per_hour"] = -1
+        ev["config"]["accounts"][0]["balance"] = -5
+        assert (await post(c, ev))[0] == 200
+        ev = start("S2")
+        ev["config"]["gap_timeout_ms"] = -1
+        assert (await post(c, ev))[0] == 200
+        seq = 2
+        for field in ("account_age_days", "last_active_days", "avg_monthly_out"):
+            e = login("S", seq); e["customer"][field] = -3
+            assert (await post(c, e))[0] == 200, field
+            seq += 1
+        for field, bad in (("balance", 1.5), ("hold_capacity_per_hour", "5"), ("gap_timeout_ms", True)):
+            e = start("S3")
+            (e["config"]["accounts"][0] if field == "balance" else e["config"])[field] = bad
+            assert await post(c, e) == (400, {"error": "INVALID_FIELD"}), field
+        e = login("S", seq); e["customer"]["account_age_days"] = 1.0
+        assert await post(c, e) == (400, {"error": "INVALID_FIELD"})
+    run(t)
+
+
 def test_unknown_type():
     async def t(c):
         await post(c, start("S"))
