@@ -1,0 +1,194 @@
+import asyncio
+import copy
+import json
+
+import httpx
+import pytest
+
+from app import session as sessions
+from app.compiler import fixtures
+from app.main import app
+
+ACK = {"decision": "ACK", "reason_codes": ["NONE"], "matched_rules": [], "actions": []}
+CUSTOMER = {"id": "C-1", "segment": "SALARIED", "age_band": "26-35", "account_age_days": 100,
+            "last_active_days": 1, "avg_monthly_out": 30000, "home_geo": "Dhaka"}
+
+
+def leaf(fact, op, value=None):
+    return {"fact": fact, "op": op, "value": value}
+
+
+def compiled(when, decision, reason, freeze=False, stop=False):
+    return {"when": when, "then": {"decision": decision, "reason": reason, "freeze": freeze}, "stop": stop}
+
+
+# Test-only rule texts, compiled through the real FixtureCompiler.
+TEST_RULES = {
+    "hold big": compiled(leaf("event.amount", "gte", 1000), "HOLD", "SOCIAL_ENGINEERING_SCAM"),
+    "hold big stop": compiled(leaf("event.amount", "gte", 1000), "HOLD", "SOCIAL_ENGINEERING_SCAM", stop=True),
+    "decline huge freeze": compiled(leaf("event.amount", "gte", 5000), "DECLINE", "MULE_ACTIVITY", freeze=True),
+    "decline huge": compiled(leaf("event.amount", "gte", 5000), "DECLINE", "CARD_TESTING"),
+    "approve all": compiled({"all": []}, "APPROVE", "NONE"),
+    "approve all stop": compiled({"all": []}, "APPROVE", "NONE", stop=True),
+    "hold gift": compiled(leaf("event.memo", "contains_any", ["gift"]), "HOLD", "SOCIAL_ENGINEERING_SCAM"),
+    "never": compiled({"any": []}, "DECLINE", "MULE_ACTIVITY", stop=True),
+    "facts mix": compiled({"any": [leaf("account.balance", "lt", 0), leaf("event.amount", "lt", 0),
+                                   leaf("unknown.score", "gt", 1), leaf("f.card_30m", "gt", 99),
+                                   leaf("counterparty.is_new", "eq", "x")]}, "DECLINE", "NONE"),
+    "facts other": compiled(leaf("txn.hour", "lt", 0), "DECLINE", "NONE"),
+    "fraud payee": compiled(leaf("counterparty.confirmed_fraud", "eq", True), "DECLINE", "MULE_ACTIVITY"),
+}
+
+
+@pytest.fixture(autouse=True)
+def _test_rules(monkeypatch):
+    for text, comp in TEST_RULES.items():
+        monkeypatch.setitem(fixtures.FIXTURES, text, comp)
+
+
+def ts(minute: int, hour: int = 23) -> str:
+    day = 10 + hour // 24
+    return f"2026-12-{day:02d}T{hour % 24:02d}:{minute:02d}:00+06:00"
+
+
+def rule(rid, prio, text, enabled=True):
+    return {"id": rid, "priority": prio, "enabled": enabled, "text": text}
+
+
+def ruleset(*rules, default=("APPROVE", "NONE"), version="R-T"):
+    return {"version": version, "default": {"decision": default[0], "reason": default[1]}, "rules": list(rules)}
+
+
+class Night:
+    """Drives one session through the HTTP app; seq is auto-incremented."""
+
+    def __init__(self, client, sid="S"):
+        self.c, self.sid, self.seq, self.minute, self.hour = client, sid, 0, 0, 23
+
+    async def post(self, ev):
+        r = await self.c.post("/decide", content=json.dumps(ev))
+        return r.status_code, r.json()
+
+    def env(self, typ, minute=None, hour=None, **fields):
+        self.seq += 1
+        if minute is not None:
+            self.minute = minute
+        if hour is not None:
+            self.hour = hour
+        ev = {"session_id": self.sid, "seq": self.seq, "type": typ,
+              "ts": ts(self.minute, self.hour), "received_at": ts(self.minute, self.hour)}
+        ev.update(fields)
+        return ev
+
+    async def start(self, rules=None, accounts=None, cap=5):
+        accounts = accounts or [("A-1", "C-1", 10000), ("A-2", "C-2", 500)]
+        ev = self.env("SESSION_START", 0, config={
+            "night_start": ts(0), "night_end": ts(0, 28), "hold_capacity_per_hour": cap, "gap_timeout_ms": 1500,
+            "accounts": [{"account_id": a, "customer_id": c, "balance": b} for a, c, b in accounts],
+            "rules": rules or ruleset()})
+        return await self.post(ev)
+
+    async def send(self, typ, minute=None, hour=None, **fields):
+        return await self.post(self.env(typ, minute, hour, **fields))
+
+    async def transfer(self, amount, minute=None, hour=None, acct="A-1", cp="X-1", rail="NPSB", **f):
+        cust = dict(CUSTOMER, **f.pop("customer", {}))
+        return await self.send("TRANSFER", minute, hour, customer=cust, account_id=acct, amount=amount,
+                               rail=rail, device_id="D-1", geo="Dhaka",
+                               counterparty={"account_id": cp, "bank": "B", "name": "N",
+                                             "first_seen": f.pop("first_seen", None)}, **f)
+
+    async def bill(self, amount, minute=None, hour=None, acct="A-1"):
+        return await self.send("BILL_PAY", minute, hour, customer=dict(CUSTOMER), account_id=acct,
+                               amount=amount, biller_category="power")
+
+    async def salary(self, amount, minute=None, acct="A-1"):
+        return await self.send("SALARY_CREDIT", minute, customer=dict(CUSTOMER), account_id=acct,
+                               amount=amount, source="ACME")
+
+    async def remit(self, amount, minute=None, acct="A-1"):
+        return await self.send("REMITTANCE_IN", minute, customer=dict(CUSTOMER), account_id=acct,
+                               amount=amount, source_country="AE")
+
+    async def verdict(self, ref_seq, verdict, minute=None):
+        return await self.send("ANALYST_VERDICT", minute, ref_seq=ref_seq, verdict=verdict)
+
+    async def rules_update(self, rules):
+        return await self.send("RULES_UPDATE", rules=rules)
+
+    def available(self, acct):
+        return sessions.get(self.sid).night.available[acct]
+
+
+def run(coro_fn):
+    async def wrapper():
+        sessions.reset()
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://t", timeout=30) as c:
+            return await coro_fn(Night(c))
+    return asyncio.run(wrapper())
+
+
+def short(body):
+    return body["decision"], body["reason_codes"], body["matched_rules"], body["actions"], body.get("balance_after")
+
+
+# ---------------- step 1: money in ----------------
+def test_money_in_credits_without_rules():
+    async def t(n):
+        assert await n.start(ruleset(rule("R-1", 1, "decline huge freeze"))) == (200, ACK)
+        st, body = await n.salary(9000, 1)
+        assert st == 200 and short(body) == ("APPROVE", ["NONE"], [], [], 19000)
+        assert body["facts"] == {} and isinstance(body["explanation"], str)
+        st, body = await n.remit(1, 2, acct="A-2")
+        assert short(body) == ("APPROVE", ["NONE"], [], [], 501)
+    run(t)
+
+
+# ---------------- step 3: insufficient funds ----------------
+def test_insufficient_funds_and_exact_balance():
+    async def t(n):
+        await n.start()
+        st, body = await n.transfer(10001, 1)
+        assert short(body) == ("DECLINE", ["INSUFFICIENT_FUNDS"], [], [], 10000) and body["facts"] == {}
+        st, body = await n.transfer(10000, 2)
+        assert short(body) == ("APPROVE", ["NONE"], [], [], 0)
+        st, body = await n.bill(1, 3)
+        assert short(body)[:2] == ("DECLINE", ["INSUFFICIENT_FUNDS"])
+    run(t)
+
+
+# ---------------- step 7: approve debits, INTERNAL credits ----------------
+def test_approve_debits_and_internal_credit():
+    async def t(n):
+        await n.start()
+        st, body = await n.transfer(3000, 1, cp="A-2", rail="INTERNAL")
+        assert short(body) == ("APPROVE", ["NONE"], [], [], 7000)
+        assert n.available("A-2") == 3500
+        st, body = await n.transfer(3500, 2, acct="A-2", cp="A-1", rail="INTERNAL")
+        assert body["balance_after"] == 0 and n.available("A-1") == 10500
+        st, body = await n.transfer(100, 3, cp="A-2", rail="NPSB")   # not INTERNAL: no credit
+        assert n.available("A-2") == 0
+    run(t)
+
+
+def test_default_outcome_when_no_rules_match():
+    async def t(n):
+        await n.start(ruleset(rule("R-1", 1, "never"), default=("DECLINE", "NONE")))
+        st, body = await n.transfer(100, 1)
+        assert short(body) == ("DECLINE", ["NONE"], [], [], 10000)
+    run(t)
+
+
+def test_history_holds_every_processed_event():
+    async def t(n):
+        await n.start()
+        await n.transfer(99999, 1)                # declined: still history
+        await n.send("SIM_SWAP", 2, customer=dict(CUSTOMER))
+        assert (await n.send("SIM_SWAP", 3, customer={"id": 1}))[0] == 400   # invalid: not history
+        n.seq -= 1
+        await n.send("SESSION_END", 4)
+        night = sessions.get("S").night
+        assert [r.type for r in night.history] == ["SESSION_START", "TRANSFER", "SIM_SWAP", "SESSION_END"]
+        assert [r.seq for r in night.history] == [1, 2, 3, 4]
+    run(t)
