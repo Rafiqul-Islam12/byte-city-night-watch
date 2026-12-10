@@ -28,11 +28,30 @@ class Night:
         self.confirmed_fraud: set[str] = set()
         self.history: list[Rec] = []        # processed valid events, seq order
         self.by_seq: dict[int, Rec] = {}
+        self.holds: dict[int, Hold] = {}    # seq of the final HOLD -> hold
+        self.holds_per_hour: dict[str, int] = {}
 
     def record(self, ev: dict) -> None:
         rec = Rec(ev)
         self.history.append(rec)
         self.by_seq[rec.seq] = rec
+
+    def take_hold_slot(self, bucket: str) -> bool:
+        """Consume one hold slot of this Dhaka date+hour; False if the hour is used up."""
+        used = self.holds_per_hour.get(bucket, 0)
+        cap = self.hold_capacity if type(self.hold_capacity) is int else 0
+        if used >= cap:
+            return False
+        self.holds_per_hour[bucket] = used + 1
+        return True
+
+
+class Hold:
+    """Amount reserved by a final HOLD; `receiver` = INTERNAL payee credited on a LEGIT verdict."""
+    __slots__ = ("account_id", "amount", "receiver", "open")
+
+    def __init__(self, account_id: str, amount: int, receiver: str | None):
+        self.account_id, self.amount, self.receiver, self.open = account_id, amount, receiver, True
 
 
 def _night(session) -> Night:
@@ -109,12 +128,22 @@ def process_money(session, night: Night, ev: dict) -> dict:
     ctx = FactContext(Rec(ev), night.history, night.available[acct], night.confirmed_fraud)
     decision, reasons, matched, facts = run_rules(_ruleset(session), ctx)
     explanation = explain_rules(decision, reasons, matched, facts)
+    # 5. hold capacity: only final HOLDs consume it, per Dhaka date + clock hour of ts
+    if decision == "HOLD":
+        bucket = ctx.cur.date.isoformat() + f"T{ctx.cur.hour:02d}"
+        if not night.take_hold_slot(bucket):
+            decision, reasons = "APPROVE", ["HOLD_CAPACITY_EXCEEDED"]
+            explanation = (f"APPROVE: HOLD_CAPACITY_EXCEEDED ({night.hold_capacity} holds already used in "
+                           f"hour {bucket}:00); rules said {explanation}")
     # 7. money effect
     receiver = _internal_receiver(ev)
     if decision == "APPROVE":
         night.available[acct] -= amount
         if receiver is not None:
             night.available[receiver] += amount
+    elif decision == "HOLD":
+        night.available[acct] -= amount
+        night.holds[ev["seq"]] = Hold(acct, amount, receiver)
     bal = night.available[acct]
     return money_body(decision, reasons, [r["id"] for r in matched], [], bal, facts, explanation + ".")
 

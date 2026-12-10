@@ -258,6 +258,47 @@ def test_explanation_shape():
     run(t)
 
 
+# ---------------- step 5 + 7: holds and hold capacity ----------------
+def test_hold_reserves_and_counts_against_funds():
+    async def t(n):
+        await n.start(ruleset(rule("R-1", 1, "hold big")))
+        st, body = await n.transfer(6000, 1)
+        assert short(body) == ("HOLD", ["SOCIAL_ENGINEERING_SCAM"], ["R-1"], [], 4000)
+        st, body = await n.transfer(4001, 2)         # the reserved hold lowers available
+        assert short(body) == ("DECLINE", ["INSUFFICIENT_FUNDS"], [], [], 4000)
+        st, body = await n.transfer(4000, 3)
+        assert short(body)[:2] == ("HOLD", ["SOCIAL_ENGINEERING_SCAM"]) and body["balance_after"] == 0
+        assert sorted(sessions.get("S").night.holds) == [2, 4]
+    run(t)
+
+
+def test_hold_capacity_per_dhaka_hour_rolls_over():
+    async def t(n):
+        await n.start(ruleset(rule("R-1", 1, "hold big"), rule("R-2", 2, "approve all")), cap=2)
+        assert short((await n.transfer(1000, 1))[1])[:3] == ("HOLD", ["SOCIAL_ENGINEERING_SCAM"], ["R-1", "R-2"])
+        assert (await n.transfer(100, 2))[1]["decision"] == "APPROVE"   # approvals use no capacity
+        assert (await n.transfer(1000, 3))[1]["decision"] == "HOLD"
+        st, body = await n.transfer(1000, 59)
+        assert short(body) == ("APPROVE", ["HOLD_CAPACITY_EXCEEDED"], ["R-1", "R-2"], [], 6900)
+        assert "HOLD_CAPACITY_EXCEEDED" in body["explanation"]
+        # 00:00 next Dhaka day = new date+hour bucket
+        assert short((await n.transfer(1000, 0, hour=24))[1])[:2] == ("HOLD", ["SOCIAL_ENGINEERING_SCAM"])
+        assert (await n.transfer(1000, 30))[1]["decision"] == "HOLD"
+        assert (await n.transfer(1000, 59))[1]["reason_codes"] == ["HOLD_CAPACITY_EXCEEDED"]
+        assert (await n.transfer(1000, 0, hour=25))[1]["decision"] == "HOLD"
+        assert sessions.get("S").night.holds_per_hour == {"2026-12-10T23": 2, "2026-12-11T00": 2,
+                                                          "2026-12-11T01": 1}
+    run(t)
+
+
+def test_default_hold_uses_capacity_and_zero_capacity():
+    async def t(n):
+        await n.start(ruleset(default=("HOLD", "NONE")), cap=0)
+        st, body = await n.transfer(100, 1)
+        assert short(body) == ("APPROVE", ["HOLD_CAPACITY_EXCEEDED"], [], [], 9900)
+    run(t)
+
+
 def test_history_holds_every_processed_event():
     async def t(n):
         await n.start()
