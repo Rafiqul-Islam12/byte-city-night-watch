@@ -7,6 +7,7 @@ import pytest
 
 from app import session as sessions
 from app.compiler import fixtures
+from app.engine import combine_matches
 from app.main import app
 
 ACK = {"decision": "ACK", "reason_codes": ["NONE"], "matched_rules": [], "actions": []}
@@ -177,6 +178,83 @@ def test_default_outcome_when_no_rules_match():
         await n.start(ruleset(rule("R-1", 1, "never"), default=("DECLINE", "NONE")))
         st, body = await n.transfer(100, 1)
         assert short(body) == ("DECLINE", ["NONE"], [], [], 10000)
+    run(t)
+
+
+# ---------------- step 4: rule engine ----------------
+def test_combine_matches_policy():
+    def r(d, reason):
+        return {"id": "x", "then": {"decision": d, "reason": reason, "freeze": False}}
+    default = {"decision": "HOLD", "reason": "DORMANT_REACTIVATION"}
+    assert combine_matches([], default) == ("HOLD", ["DORMANT_REACTIVATION"])
+    assert combine_matches([r("APPROVE", "NONE")], default) == ("APPROVE", ["NONE"])
+    assert combine_matches([r("HOLD", "A"), r("DECLINE", "B"), r("APPROVE", "A")], default) == ("DECLINE", ["A", "B"])
+    assert combine_matches([r("APPROVE", "NONE"), r("HOLD", "C")], default) == ("HOLD", ["C"])
+    assert combine_matches([r("APPROVE", "NONE"), r("APPROVE", "NONE")], default) == ("APPROVE", ["NONE"])
+
+
+def test_priority_then_id_code_point_order_and_combination():
+    async def t(n):
+        await n.start(ruleset(rule("R-a", 5, "hold big"), rule("R-B", 5, "approve all"),
+                              rule("R-0", 9, "decline huge"), rule("R-Z", 1, "hold gift")))
+        st, body = await n.transfer(6000, 1)
+        assert short(body) == ("DECLINE", ["SOCIAL_ENGINEERING_SCAM", "CARD_TESTING"],
+                               ["R-B", "R-a", "R-0"], [], 10000)
+    run(t)
+
+
+def test_stop_semantics():
+    async def t(n):
+        # matched stop rule ends evaluation; a non-matching stop rule has no effect
+        await n.start(ruleset(rule("R-1", 1, "never"), rule("R-2", 2, "hold big stop"),
+                              rule("R-3", 3, "decline huge")))
+        st, body = await n.transfer(6000, 1)
+        assert short(body)[:3] == ("HOLD", ["SOCIAL_ENGINEERING_SCAM"], ["R-2"])
+        st, body = await n.transfer(10, 2)
+        assert short(body)[:3] == ("APPROVE", ["NONE"], [])
+    run(t)
+
+
+def test_disabled_rules_ignored_and_facts_set():
+    async def t(n):
+        await n.start(ruleset(rule("R-1", 1, "facts mix"), rule("R-2", 2, "facts other", enabled=False),
+                              rule("R-3", 3, "never")))
+        st, body = await n.transfer(100, 1)
+        assert short(body)[:3] == ("APPROVE", ["NONE"], [])
+        # all leaves of enabled rules, matched or not; no event.*; unknown/missing -> null
+        assert body["facts"] == {"account.balance": 10000, "unknown.score": None, "f.card_30m": None,
+                                 "counterparty.is_new": True}
+        assert "txn.hour" not in body["facts"]
+        st, body = await n.bill(100, 2)
+        assert body["facts"]["counterparty.is_new"] is None and body["facts"]["account.balance"] == 9900
+    run(t)
+
+
+def test_rules_update_and_compilation_failures():
+    async def t(n):
+        bad = ruleset(rule("R-X", 1, "text nobody can compile"))
+        st, body = await n.start(bad)
+        assert (st, body) == (422, {"error": "COMPILATION_FAILED"})
+        st, body = await n.transfer(5000, 1)          # failed start: no rules, default only
+        assert short(body) == ("APPROVE", ["NONE"], [], [], 5000)
+        assert await n.rules_update(ruleset(rule("R-1", 1, "decline huge"))) == (200, ACK)
+        st, body = await n.transfer(5000, 2)
+        assert short(body)[:3] == ("DECLINE", ["CARD_TESTING"], ["R-1"])
+        failed_update = n.env("RULES_UPDATE", rules=bad)
+        assert (await n.post(failed_update))[0] == 422   # previous ruleset stays
+        st, body = await n.transfer(5000, 3)
+        assert short(body)[:3] == ("DECLINE", ["CARD_TESTING"], ["R-1"])
+        assert await n.post(failed_update) == (422, {"error": "COMPILATION_FAILED"})  # stored 422
+    run(t)
+
+
+def test_explanation_shape():
+    async def t(n):
+        await n.start(ruleset(rule("R-1", 1, "hold big")))
+        st, body = await n.transfer(1000, 1)
+        assert body["explanation"] == "HOLD by R-1 (SOCIAL_ENGINEERING_SCAM); no facts read."
+        st, body = await n.transfer(10, 2)
+        assert body["explanation"] == "APPROVE by default (NONE); no facts read."
     run(t)
 
 

@@ -4,7 +4,8 @@ from __future__ import annotations
 import json
 
 from app.compiler import CompilationFailed, compile_ruleset, empty_ruleset
-from app.features import FactContext, Rec
+from app.evaluator import MISSING, collect_facts, evaluate
+from app.features import FactContext, Rec, is_engine_fact
 from app.validate import MONEY, MONEY_IN
 
 COMPILATION_FAILED = (422, {"error": "COMPILATION_FAILED"})
@@ -106,9 +107,8 @@ def process_money(session, night: Night, ev: dict) -> dict:
                           f"DECLINE: INSUFFICIENT_FUNDS (available {bal} < amount {amount}).")
     # 4. rule engine
     ctx = FactContext(Rec(ev), night.history, night.available[acct], night.confirmed_fraud)
-    default = _ruleset(session)["default"]
-    decision, reasons, matched, facts = default["decision"], [default["reason"]], [], {}
-    explanation = f"{decision} by default ({default['reason']})"
+    decision, reasons, matched, facts = run_rules(_ruleset(session), ctx)
+    explanation = explain_rules(decision, reasons, matched, facts)
     # 7. money effect
     receiver = _internal_receiver(ev)
     if decision == "APPROVE":
@@ -117,6 +117,81 @@ def process_money(session, night: Night, ev: dict) -> dict:
             night.available[receiver] += amount
     bal = night.available[acct]
     return money_body(decision, reasons, [r["id"] for r in matched], [], bal, facts, explanation + ".")
+
+
+# ---------- rule engine (SPEC §6) ----------
+SEVERITY = {"APPROVE": 0, "HOLD": 1, "DECLINE": 2}
+
+
+def _priority_key(rule: dict):
+    p = rule.get("priority")
+    num = p if type(p) in (int, float) else float("inf")
+    return num, str(rule.get("id"))   # ties: id in ascending code-point order
+
+
+def enabled_rules(ruleset: dict) -> list[dict]:
+    """Enabled rules in evaluation order: priority ascending, then id by code point."""
+    rules = [r for r in ruleset.get("rules") or [] if r.get("enabled", True) is True]
+    return sorted(rules, key=_priority_key)
+
+
+def combine_matches(matched: list[dict], default: dict) -> tuple[str, list[str]]:
+    """Final (decision, reason_codes) from the matched rules, in evaluation order.
+
+    ASSUMPTION — the PDFs do not fully specify how several matched rules combine (SPEC §6). We take:
+      * decision = the most severe matched decision (DECLINE > HOLD > APPROVE);
+      * reason_codes = the matched rules' reasons in evaluation order, de-duplicated, with "NONE"
+        dropped if any other reason exists; ["NONE"] if nothing is left.
+    One matched rule gives exactly that rule's decision and [its reason]. No match gives the
+    ruleset default: its decision and [its reason]. Change the policy here and only here.
+    """
+    if not matched:
+        return default["decision"], [default["reason"]]
+    decision = max((r["then"]["decision"] for r in matched), key=lambda d: SEVERITY.get(d, -1))
+    reasons: list[str] = []
+    for r in matched:
+        reason = r["then"]["reason"]
+        if reason not in reasons:
+            reasons.append(reason)
+    if len(reasons) > 1:
+        reasons = [x for x in reasons if x != "NONE"]
+    return decision, reasons or ["NONE"]
+
+
+def fact_names(rules: list[dict]) -> list[str]:
+    """Every built-in/feature leaf of the given rules (no event.* facts), first-seen order."""
+    names: list[str] = []
+    for r in rules:
+        for name in collect_facts(r):
+            if is_engine_fact(name) and name not in names:
+                names.append(name)
+    return names
+
+
+def run_rules(ruleset: dict, ctx: FactContext) -> tuple[str, list[str], list[dict], dict]:
+    """Evaluate the live ruleset. Returns (decision, reason_codes, matched rules, facts)."""
+    rules = enabled_rules(ruleset)
+    matched: list[dict] = []
+    for r in rules:
+        if evaluate(r.get("when"), ctx.get):
+            matched.append(r)
+            if r.get("stop") is True:
+                break
+    decision, reasons = combine_matches(matched, ruleset["default"])
+    facts = {}
+    for name in fact_names(rules):
+        value = ctx.get(name)
+        facts[name] = None if value is MISSING else value
+    return decision, reasons, matched, facts
+
+
+def explain_rules(decision: str, reasons: list[str], matched: list[dict], facts: dict) -> str:
+    if matched:
+        who = ", ".join(f"{r['id']} ({r['then']['reason']})" for r in matched)
+    else:
+        who = f"default ({reasons[0]})"
+    shown = ", ".join(f"{k}={_fmt(v)}" for k, v in facts.items())
+    return f"{decision} by {who}; " + (f"facts: {shown}" if shown else "no facts read")
 
 
 def _internal_receiver(ev: dict) -> str | None:
