@@ -66,6 +66,25 @@ python scripts/replay.py --local tests/fixtures/night0.json
 python scripts/replay.py --url http://localhost:8000 tests/fixtures/night0.json --session-prefix T1-
 ```
 
+## Dashboard
+Open `/` on the running service (static `web/index.html` + `web/app.js`, Tailwind + Chart.js from CDN,
+refreshes every 2 s, with a pause button). The grader never calls it, and it cannot change `/decide`:
+`app/telemetry.py` records each request after its answer is computed, keeps only the last 2000 requests,
+and swallows its own errors.
+- **Overview**: KPIs (events, live nights, decision counts, Taka protected = held + declined money-out,
+  frozen accounts, open holds, p50/p95 latency, compiler source split), plus decision, rate, reason-code
+  and error-code charts.
+- **Live feed**: the latest requests, with filters. Click a row to open the request/response JSON, the
+  facts table and the 7-step pipeline the event went through.
+- **Rules & Playground**: each rule's English text beside its compiled condition tree, with a source badge.
+  You can compile a rule (`POST /ui-api/compile`, parser first, `PLAYGROUND_RPM` per IP per minute) and
+  run the practice night (`POST /ui-api/practice` replays Night 0 under `DEMO-<random>`).
+- **Night explorer**: seq timeline (processed / waited / given up / duplicate / invalid), balance per
+  account, holds and frozen accounts.
+
+Read-only API: `GET /ui-api/overview`, `/ui-api/events?session=&type=&decision=`, `/ui-api/sessions`,
+`/ui-api/session/{id}`, `/ui-api/rules/{id}`.
+
 ## Environment variables
 
 | Name | Default | Meaning |
