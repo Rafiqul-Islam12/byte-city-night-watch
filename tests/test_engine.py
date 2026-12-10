@@ -430,6 +430,23 @@ def test_fraud_verdict_marks_transfer_payee():
     run(t)
 
 
+# ---------------- Night 0, in seq order, full bodies incl. explanation ----------------
+def test_night0_exact_bodies():
+    import os
+    path = os.path.join(os.path.dirname(__file__), "fixtures", "night0.json")
+    with open(path, encoding="utf-8") as f:
+        deliveries = json.load(f)["deliveries"]
+
+    async def t(n):
+        for d in sorted(deliveries, key=lambda d: d["event"]["seq"]):
+            st, body = await n.post(d["event"])
+            assert st == d["status"]
+            assert body == d["body"], d["event"]["seq"]
+        night = sessions.get("S-014").night
+        assert night.available["A-113"] == 65000 and night.holds[6].open
+    run(t)
+
+
 def test_history_holds_every_processed_event():
     async def t(n):
         await n.start()
