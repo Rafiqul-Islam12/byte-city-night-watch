@@ -7,7 +7,9 @@ Only enabled rules are compiled (disabled rules never affect a decision or the f
 
 Per rule, in parallel, within a hard deadline (COMPILE_BUDGET_S, default 6.0 s):
   outcome.extract (deterministic; always decides then/stop) ->
-  cache -> LLM chain (verified) -> parser (verified) -> best unverified answer (LLM, then parser).
+  cache -> parser (verified, every phrase covered: no LLM call) -> LLM chain (verified)
+  -> parser (verified, with warnings) -> best unverified answer (LLM, then parser).
+Every verified result is cached.
 Best effort: every rule that some path compiled is used (unverified ones are logged);
 CompilationFailed (-> 422) only if a rule cannot be compiled by ANY path.
 
@@ -111,13 +113,19 @@ async def _compile_text(text: str, deadline: float, rec: dict) -> dict | None:
         rec.update(source="cache", verified=True)
         return {"when": hit["when"], "then": then, "stop": stop}
 
-    parsed, parse_errors = None, ["parser: not run"]
+    parsed, parse_errors, parse_warnings = None, ["parser: not run"], []
     try:
         pr = parse_condition(text)
-        parsed, parse_errors = pr.when, verify(text, pr.when)
+        parsed, parse_errors, parse_warnings = pr.when, verify(text, pr.when), list(pr.warnings)
         rec["warnings"] += pr.warnings
     except ParseError as e:
         parse_errors = [f"parser: {e}"]
+
+    # Parser first: a verified parse with every phrase covered (no warnings) needs no LLM call.
+    if parsed is not None and not parse_errors and not parse_warnings:
+        rec.update(source="parser", verified=True)
+        cache.put(text, {"when": parsed, "then": then, "stop": stop}, "parser")
+        return {"when": parsed, "then": then, "stop": stop}
 
     res = llm.LLMResult()
     provs = [p for p in llm.providers() if p.usable()]
@@ -135,6 +143,7 @@ async def _compile_text(text: str, deadline: float, rec: dict) -> dict | None:
         return {"when": res.when, "then": then, "stop": stop}
     if parsed is not None and not parse_errors:
         rec.update(source="parser", verified=True)
+        cache.put(text, {"when": parsed, "then": then, "stop": stop}, "parser")
         return {"when": parsed, "then": then, "stop": stop}
     rec["errors"] += parse_errors
     if res.unverified is not None:

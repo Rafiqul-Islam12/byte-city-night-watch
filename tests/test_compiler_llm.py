@@ -141,7 +141,8 @@ def test_compile_ruleset_meets_budget_with_slow_provider(mock, monkeypatch, tmp_
     t0 = time.monotonic()
     out = asyncio.run(compile_ruleset(rs, budget=1.0))
     assert time.monotonic() - t0 < 1.4
-    assert {x["source"] for x in out["compile_report"]} == {"parser"} and len(out["rules"]) == 6
+    # parser-first: the first copy compiles via the parser (and is cached), the identical rest hit the cache
+    assert [x["source"] for x in out["compile_report"]] == ["parser"] + ["cache"] * 5 and len(out["rules"]) == 6
 
 
 def test_least_certain_rules_reach_the_llm_first(mock, monkeypatch, tmp_path):
