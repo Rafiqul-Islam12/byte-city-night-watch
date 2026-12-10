@@ -54,9 +54,9 @@ _EMPTY_GROUP_RE = re.compile(r"\b(all|any|any\s+one)\s+of\s+an\s+empty\s+list(?:
 _CUR_IN_RE = re.compile(r",?\s*\(?\s*(?:including\s+(?:this|the\s+current)\s+(?:one|event|payment|transfer|cash-?out)|"
                         r"(?:this|the\s+current)\s+(?:one|event|payment|transfer|cash-?out)\s+(?:included|counted|"
                         r"also\s+counts|counts\s+too)|counting\s+(?:this|the\s+current)\s+(?:one|event))\s*\)?\s*,?")
-_CUR_OUT_RE = re.compile(r",?\s*\(?\s*(?:not\s+counting|excluding|without\s+counting)\s+(?:this|the\s+current)\s+"
+_CUR_OUT_RE = re.compile(r",?\s*\(?\s*(?:(?:not\s+counting|excluding|without\s+counting)\s+(?:this|the\s+current)\s+"
                          r"(?:one|event|payment|transfer)|(?:this|the\s+current)\s+(?:one|event)\s+(?:not\s+included|"
-                         r"excluded|does\s+not\s+count)\s*\)?\s*,?")
+                         r"excluded|does\s+not\s+count))\s*\)?\s*,?")
 
 
 @dataclass
@@ -522,6 +522,10 @@ def _scalar(item: str, fact: str, ctx: _Ctx):
 
 def _value_after(rest: str, fact: str, ctx: _Ctx):
     rest = rest.strip()
+    if fact == "event.customer.age_band" and not rest.startswith(("the ", "quote_")):
+        band = _age_band(rest)
+        if band:
+            return band
     m = re.match(r"(the\s+number\s+" + NUM + r"|(?:the\s+string\s+)?quote_[a-z]+|" + NUM + r"|true|false|null)\b",
                  rest)
     if m:
