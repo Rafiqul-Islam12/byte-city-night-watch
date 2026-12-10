@@ -1,0 +1,45 @@
+"""FastAPI app: GET /health, POST /decide. /decide never returns 500."""
+from __future__ import annotations
+
+from fastapi import FastAPI, Request
+from fastapi.responses import JSONResponse
+
+from app import engine, session as sessions
+from app.validate import ValidationError, check_session, parse_body, validate_static
+
+app = FastAPI(title="Night Watch")
+
+
+@app.exception_handler(Exception)
+async def _any_error(request: Request, exc: Exception):  # last-resort guard
+    if request.url.path == "/decide":
+        return JSONResponse(engine.ack_body(), status_code=200)
+    return JSONResponse({"error": "INTERNAL"}, status_code=503)
+
+
+@app.get("/health")
+async def health():
+    return {"status": "ok"}
+
+
+async def decide_event(raw: bytes) -> tuple[int, dict]:
+    try:
+        ev = parse_body(raw)
+        validate_static(ev)
+        sess = sessions.get(ev["session_id"])
+        check_session(ev, sess)
+    except ValidationError as e:
+        return 400, {"error": e.code}
+    if ev["type"] == "SESSION_START" and sess is None:
+        sess = sessions.get_or_create(ev)
+    return await sess.submit(ev)
+
+
+@app.post("/decide")
+async def decide(request: Request):
+    try:
+        raw = await request.body()
+        status, body = await decide_event(raw)
+    except Exception:
+        status, body = 200, engine.ack_body()
+    return JSONResponse(body, status_code=status)
