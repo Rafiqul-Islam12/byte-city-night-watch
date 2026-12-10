@@ -1,5 +1,7 @@
-fastapi
-uvicorn[standard]
-httpx
-pytest
-python-dotenv
+# Runtime dependencies (pinned). Dev/test extras: requirements-dev.txt
+fastapi==0.166.0
+starlette==1.10.0
+pydantic==2.14.3
+uvicorn[standard]==0.55.0
+httpx==0.28.1
+python-dotenv==1.2.4
