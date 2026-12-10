@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import logging
 
 from app.compiler import CompilationFailed, compile_ruleset, empty_ruleset
 from app.evaluator import MISSING, collect_facts, evaluate
@@ -9,6 +10,7 @@ from app.features import FactContext, Rec, get_path, is_engine_fact
 from app.validate import MONEY, MONEY_IN
 
 COMPILATION_FAILED = (422, {"error": "COMPILATION_FAILED"})
+log = logging.getLogger("nightwatch.engine")
 
 
 def ack_body() -> dict:
@@ -36,14 +38,10 @@ class Night:
         self.history.append(rec)
         self.by_seq[rec.seq] = rec
 
-    def take_hold_slot(self, bucket: str) -> bool:
-        """Consume one hold slot of this Dhaka date+hour; False if the hour is used up."""
-        used = self.holds_per_hour.get(bucket, 0)
+    def hold_slot_free(self, bucket: str) -> bool:
+        """True if this Dhaka date+hour still has a hold slot (does not consume it)."""
         cap = self.hold_capacity if type(self.hold_capacity) is int else 0
-        if used >= cap:
-            return False
-        self.holds_per_hour[bucket] = used + 1
-        return True
+        return self.holds_per_hour.get(bucket, 0) < cap
 
 
 class Hold:
@@ -149,6 +147,24 @@ def process_money(session, night: Night, ev: dict) -> dict:
         bal = night.available[acct]
         return money_body("DECLINE", ["INSUFFICIENT_FUNDS"], [], [], bal, {},
                           f"DECLINE: INSUFFICIENT_FUNDS (available {bal} < amount {amount}).")
+    # 4-7 are TRANSACTIONAL: compute the answer and every state change first (no mutation), then apply.
+    # If planning raises, nothing changes and the answer comes from steps 1-3 only.
+    try:
+        body, changes = plan_rules_step(session, night, ev)
+    except Exception:
+        log.exception("rule step failed for seq %s; no state changed", ev.get("seq"))
+        bal = night.available[acct]
+        return money_body("APPROVE", ["NONE"], [], [], bal, {},
+                          f"APPROVE: internal error in the rule step; no money moved; balance {bal}.")
+    apply_changes(night, changes)
+    body["balance_after"] = night.available[acct]
+    return body
+
+
+def plan_rules_step(session, night: Night, ev: dict) -> tuple[dict, dict]:
+    """Steps 4-7 without touching `night`. Returns (body without balance_after, changes)."""
+    acct, amount = ev["account_id"], ev["amount"]
+    changes: dict = {"bucket": None, "freeze": None, "deltas": [], "hold": None}
     # 4. rule engine
     ctx = FactContext(Rec(ev), night.history, night.available[acct], night.confirmed_fraud)
     decision, reasons, matched, facts = run_rules(_ruleset(session), ctx)
@@ -156,7 +172,9 @@ def process_money(session, night: Night, ev: dict) -> dict:
     # 5. hold capacity: only final HOLDs consume it, per Dhaka date + clock hour of ts
     if decision == "HOLD":
         bucket = ctx.cur.date.isoformat() + f"T{ctx.cur.hour:02d}"
-        if not night.take_hold_slot(bucket):
+        if night.hold_slot_free(bucket):
+            changes["bucket"] = bucket
+        else:
             decision, reasons = "APPROVE", ["HOLD_CAPACITY_EXCEEDED"]
             explanation = (f"APPROVE: HOLD_CAPACITY_EXCEEDED ({night.hold_capacity} holds already used in "
                            f"hour {bucket}:00); rules said {explanation}")
@@ -164,20 +182,33 @@ def process_money(session, night: Night, ev: dict) -> dict:
     actions = []
     if decision == "DECLINE" and any(r["then"]["decision"] == "DECLINE" and r["then"].get("freeze") is True
                                      for r in matched):
-        night.frozen.add(acct)
+        changes["freeze"] = acct
         actions = [{"type": "FREEZE", "account_id": acct}]
         explanation += f"; account {acct} frozen"
     # 7. money effect
     receiver = _internal_receiver(ev)
     if decision == "APPROVE":
-        night.available[acct] -= amount
+        changes["deltas"].append((acct, -amount))
         if receiver is not None:
-            night.available[receiver] += amount
+            changes["deltas"].append((receiver, amount))
     elif decision == "HOLD":
-        night.available[acct] -= amount
-        night.holds[ev["seq"]] = Hold(acct, amount, receiver)
-    bal = night.available[acct]
-    return money_body(decision, reasons, [r["id"] for r in matched], actions, bal, facts, explanation + ".")
+        changes["deltas"].append((acct, -amount))
+        changes["hold"] = (ev["seq"], Hold(acct, amount, receiver))
+    body = money_body(decision, reasons, [r["id"] for r in matched], actions, None, facts, explanation + ".")
+    return body, changes
+
+
+def apply_changes(night: Night, changes: dict) -> None:
+    """Apply a planned change set: plain dict/set writes on validated keys (cannot raise)."""
+    if changes["bucket"] is not None:
+        night.holds_per_hour[changes["bucket"]] = night.holds_per_hour.get(changes["bucket"], 0) + 1
+    if changes["freeze"] is not None:
+        night.frozen.add(changes["freeze"])
+    for account, delta in changes["deltas"]:
+        night.available[account] += delta
+    if changes["hold"] is not None:
+        seq, hold = changes["hold"]
+        night.holds[seq] = hold
 
 
 # ---------- rule engine (SPEC §6) ----------
