@@ -122,3 +122,25 @@ def test_parser_exact_match_rate():
     rate = hits / len(CASES)
     print(f"\nparser exact match: {hits}/{len(CASES)} = {rate:.0%}")
     assert rate >= 0.9, misses
+
+
+LLM_ON = os.environ.get("NIGHTWATCH_LLM_TESTS") == "1"
+
+
+@pytest.mark.skipif(not LLM_ON, reason="LLM tests need LLM_PROVIDERS (or NIGHTWATCH_LLM_TESTS=1 with a local .env)")
+def test_llm_exact_match_per_provider():
+    """Per provider, paced for free-tier quotas: NIGHTWATCH_LLM_CASES (default 10), NIGHTWATCH_LLM_PACE (20 s)."""
+    from app.compiler import llm
+    from scripts.llm_eval import run_cases
+    llm.load_local_env()
+    if not llm.providers():
+        pytest.skip("LLM_PROVIDERS has no valid provider")
+    report = asyncio.run(run_cases(limit=int(os.environ.get("NIGHTWATCH_LLM_CASES", "10")),
+                                   pace_s=float(os.environ.get("NIGHTWATCH_LLM_PACE", "20"))))
+    for name, r in report.items():
+        print(f"\nLLM {name}: " + (f"{r['exact']}/{r['total']} exact, misses {r['misses']}" if "exact" in r
+                                   else f"disabled ({r['disabled']})"))
+    usable = [r for r in report.values() if "exact" in r and not r.get("disabled")]
+    if not usable:
+        pytest.skip(f"no usable provider: {report}")
+    assert max(r["exact"] / r["total"] for r in usable) >= 0.8
